@@ -1,0 +1,41 @@
+
+# Run in terminal (stubborn):
+#   pip install -v plotly
+#   pip install -v sb3-contrib
+#   pip install seaborn
+#   pip install pyarrow
+#   pip install fastparquet
+#   pip install pykan
+#   pip install websocket
+#   pip install python-binance
+
+python-dotenv
+pyyaml
+--index-url https://download.pytorch.org/whl/cu118
+torch
+torchvision
+torchaudio
+tensorboard
+gymnasium
+stable-baselines3[extra]
+pykan
+pandas
+numpy
+matplotlib
+scikit-learn
+sb3-contrib
+plotly
+pyarrow
+fastparquet
+flask
+seaborn
+optuna
+hyperopt
+ray
+deap
+PyGAD
+websocket
+websocket-client
+python-binance
+alpaca-trade-api
+oandapyV20
