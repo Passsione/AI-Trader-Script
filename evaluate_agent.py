@@ -28,9 +28,9 @@ import matplotlib.dates as mdates
 
 
 import config
-from data_manager import DataManager
-from trading_environment import MultiAssetTradingEnv
-from data_processing import add_technical_indicators, RLDataProcessor
+from data_manager import EnhancedDataManager as DataManager
+from realistic_trading_environment import RealisticTradingEnv as MultiAssetTradingEnv
+from data_processing import add_technical_indicators, EnhancedRLDataProcessor as RLDataProcessor
 from symbol_manager import get_symbol_manager
 from rl_index import AGENT_MAP, RecurrentPPO # Import agent map
 
@@ -91,7 +91,7 @@ def run_evaluation(eval_days=None, max_steps=None, fast_mode=True):
     symbols = config.DataConfig.SYMBOLS_TO_TRADE
     if 'dynamic' in config.DataConfig.SYMBOL_MODE :
         symbol_manager = get_symbol_manager()
-        symbols = list(symbol_manager.get_all_symbols())[:config.DataConfig.SYMBOL_COUNT]
+        symbols = list(symbol_manager.get_all_symbols())[config.DataConfig.SYMBOL_OFFSET: config.DataConfig.SYMBOL_OFFSET + config.DataConfig.SYMBOL_COUNT]
 
     # Optimize evaluation period
     if eval_days is not None:

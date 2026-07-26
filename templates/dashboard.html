@@ -1,707 +1,522 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ title }}</title>
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Plotly.js for charting -->
-    <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
-    <!-- Custom Styles -->
+    <title>AI Trading Performance Dashboard</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.27.0/plotly.min.js"></script>
     <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
         body {
-            background-color: #111827; /* bg-gray-900 */
-            color: #d1d5db; /* text-gray-300 */
-            font-family: 'Inter', sans-serif;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #333;
+            min-height: 100vh;
+            padding: 20px;
         }
-        .chart-container {
-            background-color: #1f2937; /* bg-gray-800 */
-            border-radius: 0.75rem;
-            padding: 1.5rem;
-            border: 1px solid #374151; /* border-gray-700 */
-            min-height: 450px; /* Ensure a minimum height for all charts */
+
+        .container {
+            max-width: 1600px;
+            margin: 0 auto;
         }
+
+        .header {
+            background: white;
+            padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+            margin-bottom: 30px;
+            text-align: center;
+        }
+
+        .header h1 {
+            color: #667eea;
+            font-size: 2.5em;
+            margin-bottom: 10px;
+        }
+
+        .header .model-info {
+            color: #666;
+            font-size: 1.1em;
+        }
+
+        .loading {
+            text-align: center;
+            padding: 50px;
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+        }
+
+        .loading-spinner {
+            border: 5px solid #f3f3f3;
+            border-top: 5px solid #667eea;
+            border-radius: 50%;
+            width: 60px;
+            height: 60px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 20px;
+        }
+
+        @keyframes spin {
+            0% {
+                transform: rotate(0deg);
+            }
+
+            100% {
+                transform: rotate(360deg);
+            }
+        }
+
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
         .metric-card {
-            background-color: #1f2937; /* bg-gray-800 */
-            border-radius: 0.75rem;
-            padding: 1.5rem;
-            border: 1px solid #374151; /* border-gray-700 */
-            transition: all 0.3s ease;
+            background: white;
+            padding: 25px;
+            border-radius: 15px;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
+            transition: transform 0.3s, box-shadow 0.3s;
         }
+
         .metric-card:hover {
             transform: translateY(-5px);
-            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.2), 0 4px 6px -2px rgba(0, 0, 0, 0.1);
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
         }
-        .positive { color: #22c55e; /* green-500 */ }
-        .negative { color: #ef4444; /* red-500 */ }
-        .loader {
-            border: 8px solid #374151; /* border-gray-700 */
-            border-top: 8px solid #3b82f6; /* blue-500 */
-            border-radius: 50%;
-            width: 80px;
-            height: 80px;
-            animation: spin 1s linear infinite;
+
+        .metric-label {
+            font-size: 0.9em;
+            color: #666;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
         }
-        .no-data-message {
+
+        .metric-value {
+            font-size: 2.2em;
+            font-weight: bold;
+            color: #333;
+        }
+
+        .metric-value.positive {
+            color: #10b981;
+        }
+
+        .metric-value.negative {
+            color: #ef4444;
+        }
+
+        .chart-container {
+            background: white;
+            padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
+            margin-bottom: 30px;
+        }
+
+        .chart-header {
             display: flex;
+            justify-content: space-between;
             align-items: center;
-            justify-content: center;
-            height: 100%;
-            color: #6b7280; /* text-gray-500 */
-            font-style: italic;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+            gap: 15px;
         }
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
+
+        .chart-title {
+            font-size: 1.5em;
+            color: #333;
+            font-weight: 600;
+        }
+
+        .chart-controls {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 0.9em;
+            transition: all 0.3s;
+            font-weight: 500;
+        }
+
+        .btn-secondary {
+            background: #e5e7eb;
+            color: #333;
+        }
+
+        .btn-secondary:hover {
+            background: #d1d5db;
+        }
+
+        .btn.active {
+            background: #667eea;
+            color: white;
+        }
+
+        canvas {
+            max-height: 400px;
+        }
+
+        .two-column {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 30px;
+            margin-bottom: 30px;
+        }
+
+        @media (max-width: 1024px) {
+            .two-column {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .trades-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+        }
+
+        .trades-table th,
+        .trades-table td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #e5e7eb;
+        }
+
+        .trades-table th {
+            background: #f9fafb;
+            font-weight: 600;
+            color: #666;
+            text-transform: uppercase;
+            font-size: 0.85em;
+        }
+
+        .trades-table tr:hover {
+            background: #f9fafb;
+        }
+
+        .trade-buy {
+            color: #10b981;
+            font-weight: 600;
+        }
+
+        .trade-sell {
+            color: #ef4444;
+            font-weight: 600;
+        }
+
+        .symbol-badge {
+            display: inline-block;
+            padding: 4px 12px;
+            background: #667eea;
+            color: white;
+            border-radius: 20px;
+            font-size: 0.85em;
+            font-weight: 600;
+        }
+
+        .info-section {
+            background: #f0f9ff;
+            padding: 20px;
+            border-radius: 10px;
+            margin-top: 20px;
+            border-left: 4px solid #3b82f6;
+        }
+
+        .info-section h3 {
+            color: #1e40af;
+            margin-bottom: 10px;
+        }
+
+        .info-section p {
+            color: #475569;
+            line-height: 1.6;
+        }
+
+        .error {
+            background: #fee2e2;
+            color: #991b1b;
+            padding: 20px;
+            border-radius: 10px;
+            border-left: 4px solid #dc2626;
+        }
+
+        #heatmap-container {
+            min-height: 500px;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin: 20px 0;
+        }
+
+        .stat-item {
+            background: #f9fafb;
+            padding: 15px;
+            border-radius: 8px;
+            border-left: 3px solid #667eea;
+        }
+
+        .stat-item .label {
+            font-size: 0.85em;
+            color: #666;
+            margin-bottom: 5px;
+        }
+
+        .stat-item .value {
+            font-size: 1.3em;
+            font-weight: 600;
+            color: #333;
         }
     </style>
-    <link rel="stylesheet" href="https://rsms.me/inter/inter.css">
 </head>
-<body class="p-4 sm:p-6 lg:p-8">
-    <div id="loading-overlay" class="fixed inset-0 bg-gray-900 bg-opacity-80 flex flex-col justify-center items-center z-50">
-        <div class="loader"></div>
-        <p class="text-xl mt-4 text-gray-300">Running backtest and processing data...</p>
-        <p class="text-md mt-2 text-gray-500">This may take a moment.</p>
-    </div>
 
-    <div id="dashboard-content" class="hidden">
-        <header class="mb-8">
-            <h1 class="text-4xl font-bold text-white">Agent Performance Dashboard</h1>
-            <p class="text-lg text-gray-400">Interactive analysis of the backtest results.</p>
-        </header>
-
-        <!-- Performance Metrics -->
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-6 mb-8" id="metrics-grid">
-            <!-- Metric cards will be inserted here by JS -->
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🤖 AI Trading Performance Dashboard</h1>
+            <div class="model-info" id="model-info">Loading model information...</div>
         </div>
-
-        <!-- Main Charts Grid -->
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="chart-container" id="portfolio-chart"></div>
-            <div class="chart-container" id="prices-chart"></div>
-            <div class="chart-container" id="pnl-chart"></div>
-            <div class="chart-container" id="trades-chart"></div>
-            <div class="chart-container" id="rewards-chart"></div>
-            <div class="chart-container" id="cumulative-rewards-chart"></div>
-            <div class="chart-container" id="allocation-chart"></div>
-            <div class="chart-container" id="correlation-chart"></div>
-            <div class="chart-container" id="volatility-chart"></div>
-            <div class="chart-container" id="returns-distribution-chart"></div>
-            <div class="chart-container" id="drawdown-chart"></div>
-            <div class="chart-container" id="trading-timing-chart"></div>
-            <div class="chart-container lg:col-span-2" id="risk-return-chart"></div>
-            <div class="chart-container lg:col-span-2" id="portfolio-composition-chart"></div>
+        <div id="loading" class="loading">
+            <div class="loading-spinner"></div>
+            <h2>Running Backtest Evaluation...</h2>
+            <p>This may take a few minutes. The dashboard will update automatically.</p>
         </div>
-    </div>
-    <script>
-        document.addEventListener('DOMContentLoaded', function() {
-    const loadingOverlay = document.getElementById('loading-overlay');
-    const dashboardContent = document.getElementById('dashboard-content');
-    
-    const plotlyLayoutConfig = {
-        paper_bgcolor: 'rgba(0,0,0,0)',
-        plot_bgcolor: 'rgba(15,23,42,0.8)',
-        font: { color: '#e2e8f0', family: 'Inter, sans-serif' },
-        xaxis: { 
-            gridcolor: '#475569',
-            linecolor: '#64748b',
-            tickcolor: '#64748b'
-        },
-        yaxis: { 
-            gridcolor: '#475569',
-            linecolor: '#64748b',
-            tickcolor: '#64748b'
-        },
-        legend: {
-            orientation: 'h',
-            yanchor: 'bottom',
-            y: 1.02,
-            xanchor: 'right',
-            x: 1,
-            bgcolor: 'rgba(30,41,59,0.8)'
-        },
-        margin: { t: 50, r: 20, b: 50, l: 60 }
-    };
-
-    function fetchData() {
-        fetch('/api/data')
-            .then(response => {
-                if (!response.ok) {
-                    throw new Error('Waiting for data...');
-                }
-                return response.json();
-            })
-            .then(data => {
-                if (data.error) {
-                     throw new Error(data.error);
-                }
-                loadingOverlay.style.display = 'none';
-                dashboardContent.classList.remove('hidden');
-                renderDashboard(data);
-            })
-            .catch(error => {
-                console.log(error.message);
-                setTimeout(fetchData, 2000);
-            });
-    }
-
-    function renderDashboard(data) {
-        renderMetrics(data.metrics);
-        plotPortfolioChart(data.portfolio_over_time);
-        plotPricesChart(data.price_history, data.trades, data.symbols);
-        // plotPnlChart(data.pnl_by_symbol);
-        // plotTradesChart(data.trades, data.symbols);
-        // plotCorrelationHeatmap(data.correlation_matrix);
-        plotVolatilityChart(data.volatility, data.symbols);
-        plotStepRewardsChart(data.rewards, data.portfolio_over_time.dates);
-        plotCumulativeRewardsChart(data.rewards, data.portfolio_over_time.dates);
-        plotAllocationPieChart(data.final_allocation);
-        // plotReturnsDistributionChart(data.returns_distribution);
-        
-        // NEW CHARTS
-        plotDrawdownChart(data.portfolio_over_time);
-        plotTradingTimingChart(data.trades);
-        plotRiskReturnChart(data.price_history, data.symbols);
-        plotPortfolioCompositionChart(data.portfolio_over_time, data.final_allocation);
-    }
-
-    function renderMetrics(metrics) {
-        const grid = document.getElementById('metrics-grid');
-        const formatPct = (val) => `${val.toFixed(2)}%`;
-        const formatMoney = (val) => `$${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-        const metricsData = [
-            { label: 'Final Portfolio Value', value: formatMoney(metrics.final_value), class: 'neutral' },
-            { label: 'Total Return', value: formatPct(metrics.total_return_pct), isPct: true },
-            { label: 'Max Drawdown', value: formatPct(metrics.max_drawdown_pct), isPct: true, negative: true },
-            { label: 'Sharpe Ratio', value: metrics.sharpe_ratio.toFixed(3), class: metrics.sharpe_ratio > 1 ? 'positive' : metrics.sharpe_ratio > 0 ? 'neutral' : 'negative' },
-            { label: 'Total Trades', value: metrics.total_trades, class: 'neutral' },
-            { label: 'Initial Balance', value: formatMoney(metrics.initial_balance), class: 'neutral' },
-        ];
-
-        grid.innerHTML = metricsData.map(m => `
-            <div class="metric-card">
-                <p class="text-sm text-slate-400 mb-2">${m.label}</p>
-                <p class="text-3xl font-bold ${
-                    m.class || (m.isPct ? (m.value.startsWith('-') || m.negative ? 'negative' : 'positive') : 'neutral')
-                }">${m.value}</p>
+        <div id="dashboard" style="display: none;">
+            <div class="metrics-grid" id="metrics-grid"></div>
+            <div class="chart-container">
+                <div class="chart-header">
+                    <h2 class="chart-title">📈 Portfolio Performance</h2>
+                    <div class="chart-controls">
+                        <button class="btn btn-secondary" onclick="toggleEquityView('equity')">Equity</button>
+                        <button class="btn btn-secondary" onclick="toggleEquityView('cash')">Cash</button>
+                        <button class="btn btn-secondary active" onclick="toggleEquityView('both')">Both</button>
+                    </div>
+                </div>
+                <canvas id="equity-chart"></canvas>
             </div>
-        `).join('');
-    }
-    
-    function showNoDataMessage(elementId, message = "No data available for this chart.") {
-        document.getElementById(elementId).innerHTML = `<div class="no-data-message">${message}</div>`;
-    }
+            <div class="two-column">
+                <div class="chart-container">
+                    <h2 class="chart-title">🎯 RL Reward Progression</h2>
+                    <canvas id="reward-chart"></canvas>
+                    <div class="info-section">
+                        <h3>Understanding Rewards</h3>
+                        <p>The reward signal guides the agent's learning. Cumulative rewards show the agent's total
+                            learning progress over the episode.</p>
+                    </div>
+                </div>
+                <div class="chart-container">
+                    <h2 class="chart-title">💰 Profit/Loss by Symbol</h2>
+                    <canvas id="pnl-chart"></canvas>
+                </div>
+            </div>
+            <div class="chart-container">
+                <h2 class="chart-title">🔥 Asset Correlation Matrix</h2>
+                <div id="heatmap-container"></div>
+                <div class="info-section">
+                    <h3>Portfolio Diversification</h3>
+                    <p>Lower correlations indicate better diversification. Highly correlated assets move together and
+                        provide less risk reduction.</p>
+                </div>
+            </div>
+            <div class="chart-container">
+                <div class="chart-header">
+                    <h2 class="chart-title">📊 Price Action & Trade Execution</h2>
+                    <div class="chart-controls" id="symbol-selector"></div>
+                </div>
+                <canvas id="price-chart"></canvas>
+            </div>
+            <div class="chart-container">
+                <h2 class="chart-title">📉 Rolling Volatility (Annualized)</h2>
+                <canvas id="volatility-chart"></canvas>
+            </div>
+            <div class="chart-container">
+                <h2 class="chart-title">📊 Returns Distribution</h2>
+                <canvas id="returns-dist-chart"></canvas>
+                <div class="stats-grid">
+                    <div class="stat-item">
+                        <div class="label">Mean Return</div>
+                        <div class="value" id="mean-return">-</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="label">Std Deviation</div>
+                        <div class="value" id="std-return">-</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="label">Skewness</div>
+                        <div class="value" id="skew-return">-</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="label">Kurtosis</div>
+                        <div class="value" id="kurt-return">-</div>
+                    </div>
+                </div>
+            </div>
+            <div class="chart-container">
+                <h2 class="chart-title">🥧 Final Portfolio Allocation</h2>
+                <canvas id="allocation-chart"></canvas>
+            </div>
+            <div class="chart-container">
+                <h2 class="chart-title">📝 Recent Trade History (Last 50)</h2>
+                <div style="overflow-x: auto;">
+                    <table class="trades-table">
+                        <thead>
+                            <tr>
+                                <th>Step</th>
+                                <th>Timestamp</th>
+                                <th>Symbol</th>
+                                <th>Type</th>
+                                <th>Amount</th>
+                                <th>Price</th>
+                                <th>Value</th>
+                            </tr>
+                        </thead>
+                        <tbody id="trades-body"></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="chart-container">
+                <h2 class="chart-title">🧠 Machine Learning Model Details</h2>
+                <div class="stats-grid">
+                    <div class="stat-item">
+                        <div class="label">Agent Type</div>
+                        <div class="value" id="agent-type">-</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="label">Policy Network</div>
+                        <div class="value" id="policy-type">-</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="label">Training Symbols</div>
+                        <div class="value" id="training-symbols">-</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="label">Total Timesteps</div>
+                        <div class="value" id="total-steps">-</div>
+                    </div>
+                </div>
+                <div class="info-section">
+                    <h3>About This Agent</h3>
+                    <p id="agent-description">This RL agent maximizes risk-adjusted returns across multiple assets.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+    <script >
+        let dashboardData = null, charts = {}, selectedSymbol = null;
 
-    function plotPortfolioChart(data) {
-        const trace1 = { 
-            x: data.dates, 
-            y: data.portfolio_value, 
-            type: 'scatter', 
-            mode: 'lines', 
-            name: 'Portfolio Value', 
-            line: { color: '#3b82f6', width: 3 },
-            fill: 'tonexty',
-            fillcolor: 'rgba(59, 130, 246, 0.1)'
-        };
-        const trace2 = { 
-            x: data.dates, 
-            y: data.balance_value, 
-            type: 'scatter', 
-            mode: 'lines', 
-            name: 'Cash Balance', 
-            line: { color: '#10b981', width: 2, dash: 'dot' }
-        };
-        const layout = { ...plotlyLayoutConfig, title: 'Portfolio Value Over Time' };
-        Plotly.newPlot('portfolio-chart', [trace1, trace2], layout, {responsive: true});
-    }
-
-    function plotPricesChart(priceHistory, trades, symbols) {
-        if (!priceHistory || priceHistory.length === 0) {
-            showNoDataMessage('prices-chart', 'No price data available.');
-            return;
+        function checkDataStatus() {
+            fetch("/api/status")
+                .then(e => e.json())
+                .then(e => {
+                    e.ready ? loadDashboard() : e.has_error ? showError() : setTimeout(checkDataStatus, 2e3)
+                })
+                .catch(e => {
+                    console.error("Error:", e), setTimeout(checkDataStatus, 2e3)
+                })
         }
-        
-        const dates = priceHistory.map(p => p.Date);
-        const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#f97316', '#84cc16'];
-        
-        const traces = symbols.map((symbol, idx) => ({
-            x: dates, 
-            y: priceHistory.map(p => p[symbol] ? p[symbol].close : null), 
-            type: 'scatter', 
-            mode: 'lines', 
-            name: symbol, 
-            line: { 
-                width: 2,
-                color: colors[idx % colors.length]
-            }
-        }));
 
-        if (trades && trades.length > 0) {
-            const buyTrades = trades.filter(t => t.type === 'buy');
-            const sellTrades = trades.filter(t => t.type === 'sell');
-            
-            if (buyTrades.length > 0) {
-                traces.push({
-                    x: buyTrades.map(t => t.timestamp || dates[t.step]), 
-                    y: buyTrades.map(t => t.price), 
-                    mode: 'markers', 
-                    type: 'scatter', 
-                    name: 'Buy Orders', 
-                    marker: { 
-                        color: '#10b981', 
-                        size: 10, 
-                        symbol: 'triangle-up', 
-                        line: {color: 'white', width: 2}
+        function showError() {
+            document.getElementById("loading").innerHTML = '<div class="error"><h2>⚠️ Error Loading Data</h2><p>There was an error during evaluation.</p></div>'
+        }
+
+        function loadDashboard() {
+            fetch("/api/data")
+                .then(e => e.json())
+                .then(e => {
+                    e.error ? showError() :
+                        (
+                            dashboardData = e,
+                            document.getElementById("loading").style.display = "none",
+                            document.getElementById("dashboard").style.display = "block",
+                            updateModelInfo(e),
+                            createMetricsCards(e),
+                            createEquityChart(e),
+                            createRewardChart(e),
+                            createPnLChart(e),
+                            createCorrelationHeatmap(e),
+                            createPriceChart(e),
+                            createVolatilityChart(e),
+                            createReturnsDistribution(e),
+                            createAllocationChart(e),
+                            populateTradesTable(e),
+                            updateMLInfo(e)
+                        )
+                })
+                .catch(e => {
+                    console.error("Error:", e),
+                        showError()
+
+                })
+        }
+
+        function updateModelInfo(e) {
+            let t = e.portfolio_over_time.dates, a = t[0], r = t[t.length - 1];
+            document.getElementById("model-info").textContent = `Model: ${e.model_name} | Symbols: ${e.symbols.length} | Period: ${a} to ${r}`
+        }
+
+
+        function createMetricsCards(e) { let t = [{ label: "Initial Balance", value: `$${e.metrics.initial_balance.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, class: "" }, { label: "Final Portfolio Value", value: `$${e.metrics.final_value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, class: e.metrics.total_return_pct >= 0 ? "positive" : "negative" }, { label: "Total Return", value: `${e.metrics.total_return_pct >= 0 ? "+" : ""}${e.metrics.total_return_pct.toFixed(2)}%`, class: e.metrics.total_return_pct >= 0 ? "positive" : "negative" }, { label: "Sharpe Ratio", value: e.metrics.sharpe_ratio.toFixed(3), class: e.metrics.sharpe_ratio > 1 ? "positive" : "" }, { label: "Max Drawdown", value: `${e.metrics.max_drawdown_pct.toFixed(2)}%`, class: "negative" }, { label: "Total Trades", value: e.metrics.total_trades.toLocaleString(), class: "" }]; document.getElementById("metrics-grid").innerHTML = t.map(e => `<div class="metric-card"><div class="metric-label">${e.label}</div><div class="metric-value ${e.class}">${e.value}</div></div>`).join("") }
+
+        function createEquityChart(e) { let t = document.getElementById("equity-chart").getContext("2d"); charts.equity = new Chart(t, { type: "line", data: { labels: e.portfolio_over_time.dates, datasets: [{ label: "Portfolio Value", data: e.portfolio_over_time.portfolio_value, borderColor: "#665cea", backgroundColor: "rgba(108,126,234,0.4)", borderWidth: 0, fill: !0, tension: .4 }, { label: "Margin Used", data: e.portfolio_over_time.margin_used, borderColor: "#615cea", backgroundColor: "rgba(100,65,234,0.4)", borderWidth: 0, fill: !0, tension: .4 }, { label: "Realized Value", data: e.portfolio_over_time.realized, borderColor: "#615cea", backgroundColor: "rgba(101,12,234,0.4)", borderWidth: 0, fill: !0, tension: .4 }, { label: "Portfolio Equity", data: e.portfolio_over_time.equity_value, borderColor: "#667eea", backgroundColor: "rgba(102,126,234,0.1)", borderWidth: 0, fill: !0, tension: .4 }, { label: "Cash Balance", data: e.portfolio_over_time.balance_value, borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.1)", borderWidth: 0, fill: !0, tension: .4}] }, options: { responsive: !0, maintainAspectRatio: !0, interaction: { intersect: !1, mode: "index" }, plugins: { legend: { display: !0, position: "top" }, tooltip: { callbacks: { label: e => `${e.dataset.label}: $${e.parsed.y.toLocaleString("en-US", { minimumFractionDigits: 2 })}` } } }, scales: { x: { display: !0, ticks: { maxRotation: 45, minRotation: 45, autoSkip: !0, maxTicksLimit: 10 } }, y: { display: !0, ticks: { callback: e => "$" + e.toLocaleString() } } } } }) }
+
+        function toggleEquityView(e) { document.querySelectorAll(".chart-controls button").forEach(e => { e.classList.remove("active") }), event.target.classList.add("active"), "equity" === e ? (charts.equity.data.datasets[0].hidden = !1, charts.equity.data.datasets[1].hidden = !0) : "cash" === e ? (charts.equity.data.datasets[0].hidden = !0, charts.equity.data.datasets[1].hidden = !1) : (charts.equity.data.datasets[0].hidden = !1, charts.equity.data.datasets[1].hidden = !1), charts.equity.update() }
+
+        function createRewardChart(e) { let t = document.getElementById("reward-chart").getContext("2d"); charts.reward = new Chart(t, { type: "line", data: { labels: Array.from({ length: e.rewards.values.length }, (e, t) => t), datasets: [{ label: "Step Reward", data: e.rewards.values, borderColor: "#f59e0b", backgroundColor: "rgba(245,158,11,0.1)", borderWidth: 1, pointRadius: 0, tension: .3 }, { label: "Cumulative Reward", data: e.rewards.cumulative, borderColor: "#8b5cf6", backgroundColor: "rgba(139,92,246,0.1)", borderWidth: 2, pointRadius: 0, tension: .3, yAxisID: "y1" }] }, options: { responsive: !0, maintainAspectRatio: !0, interaction: { intersect: !1, mode: "index" }, plugins: { legend: { display: !0 } }, scales: { x: { display: !0, title: { display: !0, text: "Time Step" } }, y: { display: !0, position: "left", title: { display: !0, text: "Step Reward" } }, y1: { display: !0, position: "right", title: { display: !0, text: "Cumulative Reward" }, grid: { drawOnChartArea: !1 } } } } }) }
+
+        function createPnLChart(e) { let t = document.getElementById("pnl-chart").getContext("2d"), a = Object.keys(e.pnl_by_symbol), r = Object.values(e.pnl_by_symbol), l = r.map(e => e >= 0 ? "#10b981" : "#ef4444"); charts.pnl = new Chart(t, { type: "bar", data: { labels: a, datasets: [{ label: "Profit/Loss", data: r, backgroundColor: l, borderColor: l, borderWidth: 1 }] }, options: { responsive: !0, maintainAspectRatio: !0, plugins: { legend: { display: !1 }, tooltip: { callbacks: { label: e => `PnL: $${e.parsed.y.toFixed(2)}` } } }, scales: { y: { ticks: { callback: e => "$" + e.toFixed(0) } } } } }) }
+
+        function createCorrelationHeatmap(e) { let t = e.correlation_matrix, a = { z: t.values, x: t.symbols, y: t.symbols, type: "heatmap", colorscale: "RdBu", zmid: 0, colorbar: { title: "Correlation" } }, r = { title: "", xaxis: { tickangle: -45 }, yaxis: { tickangle: 0 }, margin: { l: 100, r: 50, t: 50, b: 100 } }; Plotly.newPlot("heatmap-container", [a], r, { responsive: !0 }) }
+
+        function createPriceChart(e) { if (0 === e.price_history.length) return; let t = document.getElementById("symbol-selector"); t.innerHTML = e.symbols.map((e, t) => `<button class="btn btn-secondary ${0 === t ? "active" : ""}" onclick="updatePriceChart('${e}')">${e}</button>`).join(""), selectedSymbol = e.symbols[0], updatePriceChart(selectedSymbol) }
+
+        function updatePriceChart(e) { selectedSymbol = e, document.querySelectorAll("#symbol-selector button").forEach(t => { t.classList.toggle("active", t.textContent === e) }); let t = dashboardData.price_history.map(t => t[e]?.close).filter(e => null !== e && void 0 !== e), a = dashboardData.price_history.filter((t, a) => null !== dashboardData.price_history[a][e]?.close).map(e => e.Date), r = dashboardData.trades.filter(t => t.symbol === e), l = r.filter(e => "buy" === e.type), s = r.filter(e => "sell" === e.type); charts.price && charts.price.destroy(); let i = document.getElementById("price-chart").getContext("2d"); charts.price = new Chart(i, { type: "line", data: { labels: a, datasets: [{ label: `${e} Price`, data: t, borderColor: "#667eea", backgroundColor: "rgba(102,126,234,0.1)", borderWidth: 2, pointRadius: 0, tension: .3, fill: !0 }, { label: "Buy Trades", data: l.map(e => ({ x: e.timestamp, y: e.price })), backgroundColor: "#10b981", borderColor: "#10b981", pointRadius: 6, pointStyle: "triangle", showLine: !1 }, { label: "Sell Trades", data: s.map(e => ({ x: e.timestamp, y: e.price })), backgroundColor: "#ef4444", borderColor: "#ef4444", pointRadius: 6, pointStyle: "triangle", rotation: 180, showLine: !1 }] }, options: { responsive: !0, maintainAspectRatio: !0, interaction: { intersect: !1, mode: "index" }, plugins: { legend: { display: !0 } }, scales: { x: { display: !0, ticks: { maxRotation: 45, minRotation: 45, autoSkip: !0, maxTicksLimit: 10 } }, y: { display: !0, ticks: { callback: e => "$" + e.toFixed(2) } } } } }) }
+
+        function createVolatilityChart(e) { let t = document.getElementById("volatility-chart").getContext("2d"), a = [], r = ["#667eea", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#ec4899", "#06b6d4"], l = 0; for (let [t, s] of Object.entries(e.volatility.values)) s.length > 0 && (a.push({ label: t, data: s, borderColor: r[l % r.length], backgroundColor: "transparent", borderWidth: 2, pointRadius: 0, tension: .3 }), l++); charts.volatility = new Chart(t, { type: "line", data: { labels: e.volatility.dates, datasets: a }, options: { responsive: !0, maintainAspectRatio: !0, interaction: { intersect: !1, mode: "index" }, plugins: { legend: { display: !0, position: "top" } }, scales: { x: { display: !0, ticks: { maxRotation: 45, minRotation: 45, autoSkip: !0, maxTicksLimit: 8 } }, y: { display: !0, title: { display: !0, text: "Volatility (%)" } } } } }) }
+
+        function createReturnsDistribution(e) { let t = e.returns_distribution, a = t.reduce((e, t) => e + t, 0) / t.length, r = Math.sqrt(t.reduce((e, t) => e + Math.pow(t - a, 2), 0) / t.length), l = t.reduce((e, t) => e + Math.pow((t - a) / r, 3), 0) / t.length, s = t.reduce((e, t) => e + Math.pow((t - a) / r, 4), 0) / t.length - 3; document.getElementById("mean-return").textContent = (100 * a).toFixed(4) + "%", document.getElementById("std-return").textContent = (100 * r).toFixed(4) + "%", document.getElementById("skew-return").textContent = l.toFixed(3), document.getElementById("kurt-return").textContent = s.toFixed(3); let i = 50, o = Math.min(...t), d = Math.max(...t), n = (d - o) / i, c = Array(i).fill(0), u = []; for (let e = 0; e < i; e++)u.push((o + e * n).toFixed(4)); t.forEach(e => { let t = Math.min(Math.floor((e - o) / n), i - 1); c[t]++ }); let m = document.getElementById("returns-dist-chart").getContext("2d"); charts.returnsDist = new Chart(m, { type: "bar", data: { labels: u, datasets: [{ label: "Frequency", data: c, backgroundColor: "rgba(102,126,234,0.6)", borderColor: "#667eea", borderWidth: 1 }] }, options: { responsive: !0, maintainAspectRatio: !0, plugins: { legend: { display: !1 }, tooltip: { callbacks: { title: e => `Return: ${(100 * parseFloat(e[0].label)).toFixed(2)}%`, label: e => `Count: ${e.parsed.y}` } } }, scales: { x: { display: !0, title: { display: !0, text: "Return" }, ticks: { maxRotation: 45, minRotation: 45, autoSkip: !0, maxTicksLimit: 10 } }, y: { display: !0, title: { display: !0, text: "Frequency" } } } } }) }
+
+        function createAllocationChart(e) {
+            let t = e.final_allocation, a = Object.keys(t), r = Object.values(t), l = ["#667eea", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#ec4899", "#06b6d4", "#84cc16", "#f97316", "#a855f7"], s = document.getElementById("allocation-chart").getContext("2d"); charts.allocation = new Chart(s, {
+                type: "doughnut", data: { labels: a, datasets: [{ data: r, backgroundColor: l, borderWidth: 2, borderColor: "#fff" }] }, options: {
+                    responsive: !0, maintainAspectRatio: !0, plugins: {
+                        legend: { display: !0, position: "right" }, tooltip: {
+                            callbacks: {
+                                label:
+                                    function (e) {
+                                        let t = e.label || "", a = e.parsed, r = e.dataset.data.reduce((e, t) => e + t, 0), l = (a / r * 100).toFixed(1);
+                                        return `${t}: ${a.toFixed(2)} (${l}%)`
+                                    }
+                            }
+                        }
                     }
-                });
-            }
-            
-            if (sellTrades.length > 0) {
-                traces.push({
-                    x: sellTrades.map(t => t.timestamp || dates[t.step]), 
-                    y: sellTrades.map(t => t.price), 
-                    mode: 'markers', 
-                    type: 'scatter', 
-                    name: 'Sell Orders', 
-                    marker: { 
-                        color: '#ef4444', 
-                        size: 10, 
-                        symbol: 'triangle-down', 
-                        line: {color: 'white', width: 2}
-                    }
-                });
-            }
-        }
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Asset Prices & Trade Execution',
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Price ($)' }
-        };
-        Plotly.newPlot('prices-chart', traces, layout, {responsive: true});
-    }
-
-    function plotPnlChart(pnlData) {
-        if (!pnlData || Object.keys(pnlData).length === 0) {
-            showNoDataMessage('pnl-chart', 'No P&L data available.');
-            return;
-        }
-
-        const symbols = Object.keys(pnlData);
-        const values = Object.values(pnlData);
-        const colors = values.map(v => v >= 0 ? '#10b981' : '#ef4444');
-
-        const trace = {
-            x: symbols,
-            y: values,
-            type: 'bar',
-            marker: { color: colors },
-            name: 'P&L by Symbol'
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Realized P&L by Symbol',
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'P&L ($)' }
-        };
-        Plotly.newPlot('pnl-chart', [trace], layout, {responsive: true});
-    }
-
-    function plotTradesChart(trades, symbols) {
-        if (!trades || trades.length === 0) {
-            showNoDataMessage('trades-chart', 'No trades data available.');
-            return;
-        }
-
-        const tradeCounts = {};
-        const tradeVolumes = {};
-        
-        symbols.forEach(symbol => {
-            tradeCounts[symbol] = { buy: 0, sell: 0 };
-            tradeVolumes[symbol] = { buy: 0, sell: 0 };
-        });
-
-        trades.forEach(trade => {
-            if (tradeCounts[trade.symbol]) {
-                tradeCounts[trade.symbol][trade.type]++;
-                tradeVolumes[trade.symbol][trade.type] += trade.amount * trade.price;
-            }
-        });
-
-        const trace1 = {
-            x: symbols,
-            y: symbols.map(s => tradeCounts[s].buy),
-            type: 'bar',
-            name: 'Buy Trades',
-            marker: { color: '#10b981' }
-        };
-
-        const trace2 = {
-            x: symbols,
-            y: symbols.map(s => tradeCounts[s].sell),
-            type: 'bar',
-            name: 'Sell Trades',
-            marker: { color: '#ef4444' }
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Trade Count by Symbol',
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Number of Trades' },
-            barmode: 'group'
-        };
-        Plotly.newPlot('trades-chart', [trace1, trace2], layout, {responsive: true});
-    }
-
-    function plotCorrelationHeatmap(correlationData) {
-        if (!correlationData || !correlationData.symbols || correlationData.symbols.length === 0) {
-            showNoDataMessage('correlation-chart', 'No correlation data available.');
-            return;
-        }
-
-        const trace = {
-            z: correlationData.values,
-            x: correlationData.symbols,
-            y: correlationData.symbols,
-            type: 'heatmap',
-            colorscale: [
-                [0, '#1e40af'],
-                [0.5, '#ffffff'],
-                [1, '#dc2626']
-            ],
-            showscale: true,
-            colorbar: {
-                title: 'Correlation',
-                titleside: 'right'
-            }
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Asset Correlation Matrix',
-            xaxis: { ...plotlyLayoutConfig.xaxis, title: 'Assets' },
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Assets' }
-        };
-        Plotly.newPlot('correlation-chart', [trace], layout, {responsive: true});
-    }
-
-    function plotVolatilityChart(volatilityData, symbols) {
-        if (!volatilityData || !volatilityData.dates || volatilityData.dates.length === 0) {
-            showNoDataMessage('volatility-chart', 'No volatility data available.');
-            return;
-        }
-
-        const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#f97316', '#84cc16'];
-        
-        const traces = symbols.map((symbol, idx) => ({
-            x: volatilityData.dates,
-            y: volatilityData.values[symbol] || [],
-            type: 'scatter',
-            mode: 'lines',
-            name: `${symbol} Volatility`,
-            line: { 
-                width: 2,
-                color: colors[idx % colors.length]
-            }
-        }));
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Rolling Volatility (20-day)',
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Volatility (%)' }
-        };
-        Plotly.newPlot('volatility-chart', traces, layout, {responsive: true});
-    }
-
-    function plotStepRewardsChart(rewardsData, dates) {
-        if (!rewardsData || !rewardsData.values || rewardsData.values.length === 0) {
-            showNoDataMessage('rewards-chart', 'No rewards data available.');
-            return;
-        }
-
-        const trace = {
-            x: dates.slice(1), // Skip first date as rewards start from step 1
-            y: rewardsData.values,
-            type: 'scatter',
-            mode: 'lines',
-            name: 'Step Rewards',
-            line: { color: '#8b5cf6', width: 2 }
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Step-by-Step Rewards',
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Reward' }
-        };
-        Plotly.newPlot('rewards-chart', [trace], layout, {responsive: true});
-    }
-
-    function plotCumulativeRewardsChart(rewardsData, dates) {
-        if (!rewardsData || !rewardsData.cumulative || rewardsData.cumulative.length === 0) {
-            showNoDataMessage('cumulative-rewards-chart', 'No cumulative rewards data available.');
-            return;
-        }
-
-        const trace = {
-            x: dates.slice(1), // Skip first date as rewards start from step 1
-            y: rewardsData.cumulative,
-            type: 'scatter',
-            mode: 'lines',
-            name: 'Cumulative Rewards',
-            line: { color: '#f59e0b', width: 3 },
-            fill: 'tonexty',
-            fillcolor: 'rgba(245, 158, 11, 0.1)'
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Cumulative Rewards Over Time',
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Cumulative Reward' }
-        };
-        Plotly.newPlot('cumulative-rewards-chart', [trace], layout, {responsive: true});
-    }
-
-    function plotAllocationPieChart(allocationData) {
-        if (!allocationData || Object.keys(allocationData).length === 0) {
-            showNoDataMessage('allocation-chart', 'No allocation data available.');
-            return;
-        }
-
-        const labels = Object.keys(allocationData);
-        const values = Object.values(allocationData);
-        const colors = ['#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#f97316', '#84cc16'];
-
-        const trace = {
-            labels: labels,
-            values: values,
-            type: 'pie',
-            marker: { colors: colors },
-            textinfo: 'label+percent',
-            textposition: 'outside',
-            hovertemplate: '<b>%{label}</b><br>Value: $%{value:.2f}<br>Percentage: %{percent}<extra></extra>'
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Final Portfolio Allocation',
-            showlegend: false
-        };
-        Plotly.newPlot('allocation-chart', [trace], layout, {responsive: true});
-    }
-
-    function plotReturnsDistributionChart(returnsData) {
-        if (!returnsData || returnsData.length === 0) {
-            showNoDataMessage('returns-distribution-chart', 'No returns distribution data available.');
-            return;
-        }
-
-        const trace = {
-            x: returnsData,
-            type: 'histogram',
-            nbinsx: 30,
-            marker: { 
-                color: '#3b82f6',
-                opacity: 0.7,
-                line: { color: '#1e40af', width: 1 }
-            },
-            name: 'Returns Distribution'
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Portfolio Returns Distribution',
-            xaxis: { ...plotlyLayoutConfig.xaxis, title: 'Return (%)' },
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Frequency' }
-        };
-        Plotly.newPlot('returns-distribution-chart', [trace], layout, {responsive: true});
-    }
-
-    // NEW CHART FUNCTIONS
-
-    function plotDrawdownChart(portfolioData) {
-        if (!portfolioData || !portfolioData.portfolio_value || portfolioData.portfolio_value.length === 0) {
-            showNoDataMessage('drawdown-chart', 'No portfolio data available for drawdown calculation.');
-            return;
-        }
-
-        const values = portfolioData.portfolio_value;
-        const dates = portfolioData.dates;
-        
-        // Calculate running maximum and drawdown
-        const runningMax = [];
-        const drawdowns = [];
-        let currentMax = values[0];
-        
-        values.forEach(value => {
-            currentMax = Math.max(currentMax, value);
-            runningMax.push(currentMax);
-            drawdowns.push(((value - currentMax) / currentMax) * 100);
-        });
-
-        const trace = {
-            x: dates,
-            y: drawdowns,
-            type: 'scatter',
-            mode: 'lines',
-            fill: 'tonexty',
-            fillcolor: 'rgba(239, 68, 68, 0.3)',
-            line: { color: '#ef4444', width: 2 },
-            name: 'Drawdown'
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Portfolio Drawdown',
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Drawdown (%)' }
-        };
-        Plotly.newPlot('drawdown-chart', [trace], layout, {responsive: true});
-    }
-
-    function plotTradingTimingChart(trades) {
-        if (!trades || trades.length === 0) {
-            showNoDataMessage('trading-timing-chart', 'No trades data available.');
-            return;
-        }
-
-        // Group trades by hour of day
-        const hourCounts = Array(24).fill(0);
-        
-        trades.forEach(trade => {
-            if (trade.timestamp) {
-                const hour = new Date(trade.timestamp).getHours();
-                hourCounts[hour]++;
-            }
-        });
-
-        const trace = {
-            x: Array.from({length: 24}, (_, i) => i),
-            y: hourCounts,
-            type: 'bar',
-            marker: { 
-                color: '#06b6d4',
-                opacity: 0.8
-            },
-            name: 'Trades per Hour'
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Trading Activity by Hour of Day',
-            xaxis: { 
-                ...plotlyLayoutConfig.xaxis, 
-                title: 'Hour of Day',
-                tickvals: Array.from({length: 24}, (_, i) => i),
-                ticktext: Array.from({length: 24}, (_, i) => `${i}:00`)
-            },
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Number of Trades' }
-        };
-        Plotly.newPlot('trading-timing-chart', [trace], layout, {responsive: true});
-    }
-
-    function plotRiskReturnChart(priceHistory, symbols) {
-        if (!priceHistory || priceHistory.length === 0 || !symbols || symbols.length === 0) {
-            showNoDataMessage('risk-return-chart', 'No price data available for risk-return analysis.');
-            return;
-        }
-
-        const colors = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#f97316', '#84cc16'];
-        const riskReturnData = [];
-
-        symbols.forEach((symbol, idx) => {
-            const prices = priceHistory.map(p => p[symbol] ? p[symbol].close : null).filter(p => p !== null);
-            
-            if (prices.length > 1) {
-                const returns = [];
-                for (let i = 1; i < prices.length; i++) {
-                    returns.push((prices[i] - prices[i-1]) / prices[i-1]);
                 }
-                
-                const avgReturn = returns.reduce((sum, r) => sum + r, 0) / returns.length * 100;
-                const volatility = Math.sqrt(returns.reduce((sum, r) => sum + Math.pow(r - avgReturn/100, 2), 0) / returns.length) * 100;
-                
-                riskReturnData.push({
-                    symbol: symbol,
-                    risk: volatility,
-                    return: avgReturn,
-                    color: colors[idx % colors.length]
-                });
-            }
-        });
-
-        if (riskReturnData.length === 0) {
-            showNoDataMessage('risk-return-chart', 'Insufficient data for risk-return analysis.');
-            return;
+            })
         }
 
-        const trace = {
-            x: riskReturnData.map(d => d.risk),
-            y: riskReturnData.map(d => d.return),
-            mode: 'markers+text',
-            type: 'scatter',
-            text: riskReturnData.map(d => d.symbol),
-            textposition: 'top center',
-            marker: {
-                size: 12,
-                color: riskReturnData.map(d => d.color),
-                line: { color: 'white', width: 2 }
-            },
-            name: 'Assets'
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Risk vs Return Analysis',
-            xaxis: { ...plotlyLayoutConfig.xaxis, title: 'Risk (Volatility %)' },
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Average Return (%)' }
-        };
-        Plotly.newPlot('risk-return-chart', [trace], layout, {responsive: true});
-    }
-
-    function plotPortfolioCompositionChart(portfolioData, finalAllocation) {
-        if (!portfolioData || !portfolioData.dates || portfolioData.dates.length === 0) {
-            showNoDataMessage('portfolio-composition-chart', 'No portfolio composition data available.');
-            return;
-        }
-
-        // For simplicity, show the evolution of cash vs total holdings
-        const totalHoldings = portfolioData.portfolio_value.map((pv, idx) => pv - portfolioData.balance_value[idx]);
-        
-        const trace1 = {
-            x: portfolioData.dates,
-            y: portfolioData.balance_value,
-            type: 'scatter',
-            mode: 'lines',
-            fill: 'tonexty',
-            fillcolor: 'rgba(16, 185, 129, 0.3)',
-            line: { color: '#10b981', width: 0 },
-            name: 'Cash'
-        };
-
-        const trace2 = {
-            x: portfolioData.dates,
-            y: totalHoldings,
-            type: 'scatter',
-            mode: 'lines',
-            fill: 'tonexty',
-            fillcolor: 'rgba(59, 130, 246, 0.3)',
-            line: { color: '#3b82f6', width: 0 },
-            name: 'Holdings'
-        };
-
-        const layout = { 
-            ...plotlyLayoutConfig, 
-            title: 'Portfolio Composition Over Time',
-            yaxis: { ...plotlyLayoutConfig.yaxis, title: 'Value ($)' },
-            hovermode: 'x unified'
-        };
-        Plotly.newPlot('portfolio-composition-chart', [trace1, trace2], layout, {responsive: true});
-    }
-
-    // Initialize the dashboard
-    fetchData();
-});
+        function populateTradesTable(e) { let t = document.getElementById("trades-body"), a = e.trades.slice(-50).reverse(); t.innerHTML = a.map(e => `<tr><td>${e.step}</td><td>${e.timestamp}</td><td><span class="symbol-badge">${e.symbol}</span></td><td class="${"buy" === e.type ? "trade-buy" : "trade-sell"}">${e.type.toUpperCase()}</td><td>${e.amount.toFixed(4)}</td><td>${e.price.toFixed(2)}</td><td>${(e.amount * e.price).toFixed(2)}</td></tr>`).join("") }
+        function updateMLInfo(e) { let t = e.model_name.split("_"); document.getElementById("agent-type").textContent = t[0] || "Unknown", document.getElementById("policy-type").textContent = t[1] || "Unknown", document.getElementById("training-symbols").textContent = e.symbols.length, document.getElementById("total-steps").textContent = e.portfolio_over_time.dates.length.toLocaleString(); let a = { PPO: "Proximal Policy Optimization - A policy gradient method that uses multiple epochs of minibatch updates for stable learning.", A2C: "Advantage Actor-Critic - Synchronous version of A3C that balances exploration and exploitation.", SAC: "Soft Actor-Critic - Off-policy algorithm that maximizes both expected return and entropy for robust learning.", TD3: "Twin Delayed Deep Deterministic Policy Gradient - Addresses overestimation bias in actor-critic methods.", DDPG: "Deep Deterministic Policy Gradient - Off-policy algorithm for continuous action spaces." }, r = t[0]; a[r] && (document.getElementById("agent-description").textContent = a[r]) } checkDataStatus();
     </script>
 </body>
+
 </html>

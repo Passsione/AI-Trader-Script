@@ -30,11 +30,13 @@ OANDA_PRACTICE_ACCOUNT_ID = os.getenv('OANDA_PRACTICE_ACCOUNT_ID')
 OANDA_PRACTICE_ACCESS_TOKEN = os.getenv('OANDA_PRACTICE_ACCESS_TOKEN')
 OANDA_LIVE_ACCOUNT_ID = os.getenv('OANDA_ACCOUNT_ID')
 OANDA_LIVE_ACCESS_TOKEN = os.getenv('OANDA_ACCESS_TOKEN')
+
+
 # --- General Project Settings ---
 PROJECT_NAME = "AI_Trading_Framework"
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_DIR = os.path.join(ROOT_DIR, "../models")
-DATA_CACHE_DIR = os.path.join(ROOT_DIR, "../data_cache")
+DATA_CACHE_DIR = 'D:/data_cache' #os.path.join(ROOT_DIR, "../data_cache")
 ARCH_CONFIG_PATH = os.path.join(ROOT_DIR, "model_architectures.yaml") # Path to YAML
 
 
@@ -60,7 +62,7 @@ class TrainingConfig:
     # 'TransformerPolicy': Our new attention-based policy.
 
     POLICY_TYPES = ['MlpLstmPolicy', 'MlpPolicy', 'CustomKANPolicy', 'RecurrentKANPolicy', 'TransformerPolicy']
-    POLICY_TYPE = POLICY_TYPES[0]
+    POLICY_TYPE = POLICY_TYPES[4]
 
     # The name of the model architecture to load from the YAML file
     MODEL_ARCHITECTURE = f'{AGENT_TYPE}_{POLICY_TYPE}'
@@ -74,18 +76,18 @@ class TrainingConfig:
 
     # --- Transformer Specific Settings ---
     class TransformerConfig:
-        N_HEAD = 14  # Number of attention heads.
+        N_HEAD = 18  # Number of attention heads.
         K = 40      # Number of multiples of N_HEAD 
         D_MODEL = N_HEAD * K    # The main dimension of the transformer. Must be divisible by N_HEAD.
-        NUM_ENCODER_LAYERS = 14 # Number of transformer layers to stack.
+        NUM_ENCODER_LAYERS = 25 # Number of transformer layers to stack.
         DROPOUT = 0.1       # Dropout rate.
 
 
     # --- Core Hyperparameters ---
     # How many past time steps the agent sees 
     SEQUENCE_LENGTH = 15 if POLICY_TYPE not in [POLICY_TYPES[0], POLICY_TYPES[3]] else RNN_SEQUENCE_LENGTH
-    TOTAL_TIMESTEPS = 400000  # Total steps for training
-    INITIAL_BALANCE = 10013
+    TOTAL_TIMESTEPS = 500000  # Total steps for training
+    INITIAL_BALANCE = 1013
     TRANSACTION_FEE_PERCENT = 0.005 # Standard fee for many exchanges
 
     # --- Environment Settings ---
@@ -107,7 +109,7 @@ class DataConfig:
     SOURCES = ['binance', 'alpaca', 'oanda', 'yahoo']
     
     # Priority of sources for fetching data. Lower index = higher priority.
-    SOURCE_PRIORITY = ['binance', 'alpaca', 'oanda', 'yahoo']
+    SOURCE_PRIORITY = ['alpaca', 'binance', 'oanda', 'yahoo']
 
     # --- Symbol Configuration ---
     # Symbol ids will be normalized against this
@@ -115,6 +117,7 @@ class DataConfig:
 
     SYMBOL_MODES = ['manual', 'dynamic']
     SYMBOL_MODE = SYMBOL_MODES[1] 
+    SYMBOL_OFFSET=0
     # Manually define symbols
     SYMBOLS_TO_TRADE = ['DOGEUSDT', 'TRXUSDT', 'ADAUSDT', 'SUIUSDT', 'BTCUSDT', 'ETHUSDT'] # For Binance
     SYMBOL_COUNT = 30 # Number of symbols should the agent expect
@@ -123,13 +126,20 @@ class DataConfig:
     # --- Timeframe and Date Range ---
     TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1d']
     TIMEFRAME = TIMEFRAMES[0]
+
+    current_date = datetime.today().date().strftime("%Y-%m-%d")
+    # print(current_date)
     
-    START_DATE_TRAIN = "2025-01-31"
-    END_DATE_TRAIN = "2025-09-21"
+    START_DATE_TRAIN = "2025-09-30"
+    END_DATE_TRAIN = "2026-03-30"
 
-    EVAL_START_DATE = "2025-09-22"
-    EVAL_END_DATE = "2025-10-03"
+    EVAL_START_DATE = "2026-03-31"
+    EVAL_END_DATE = "2026-04-15"
+    
+    TEST_START_DATE = "2026-04-16"
+    TEST_END_DATE = "2026-05-30"
 
+    
     # --- Feature Engineering ---
     # List of features to be used by the agent
     FEATURES = ['Open', 'High', 'Low', 'Close', 'Volume',
@@ -142,7 +152,6 @@ class DataConfig:
                 'SMA_20', 'RSI_14', 'MACD', 'Upper_BB', 'Lower_BB']
     if TrainingConfig.SHUFFLE_ASSETS and 'symbol_id' not in FEATURES:
         FEATURES.append('symbol_id')
-
 
 class PerformanceConfig:
     """Configuration for the performance tax and dynamic baseline."""
@@ -182,6 +191,230 @@ class EvaluationConfig:
     CLEAR_CACHE_FREQ = 100  # Clear GPU cache every N steps
     BATCH_SIZE_EVAL = 32  # Smaller batch size for evaluation
 
+class RealisticTradingConfig:
+    """Configuration for realistic trading capabilities"""
+    
+    # Enable realistic trading features
+    USE_REALISTIC_ENV = True
+    
+    # Position Management
+    ALLOW_SHORTING = True
+    USE_MARGIN = True
+    MARGIN_MULTIPLIER = 2.0  # 2x leverage (Alpaca default for stocks)
+    MAX_POSITION_SIZE = 0.3  # Max 30% of equity per position
+    
+    class OrderConfig:
+        # Enable different order types
+        ENABLE_MARKET_ORDERS = True
+        ENABLE_LIMIT_ORDERS = True
+        ENABLE_STOP_LOSS = True
+        ENABLE_TAKE_PROFIT = True
+        
+        # Order parameters
+        DEFAULT_LIMIT_OFFSET = 0.02   # 2%
+        DEFAULT_STOP_OFFSET = 0.05    # 5%
+        MAX_PENDING_ORDERS = 20
+        ORDER_EXPIRY_STEPS = 100      # Cancel after 100 steps
+    # Order Types
+    ENABLE_LIMIT_ORDERS = True
+    ENABLE_STOP_LOSS = True
+    ENABLE_TAKE_PROFIT = True
+    
+    # Risk Management
+    MAX_DRAWDOWN_LIMIT = 0.25  # Stop trading at 25% drawdown
+    POSITION_SIZE_METHOD = 'kelly'  # 'fixed', 'kelly', 'volatility'
+    
+    # Fees (Alpaca Paper Trading - typically no fees, but good to train with them)
+    STOCK_TRANSACTION_FEE = 0.0  # Alpaca paper has no fees
+    CRYPTO_TRANSACTION_FEE = 0.001  # 0.1% for crypto
+    
+    # Slippage Simulation
+    SIMULATE_SLIPPAGE = True
+    AVG_SLIPPAGE_PERCENT = 0.0005  # 0.05% average slippage
+    
+    # Order Constraints
+    MIN_ORDER_VALUE = 1.0  # Minimum $1 order (Alpaca requirement)
+    ALPACA_FRACTIONAL_SHARES = False  # Alpaca supports fractional shares
+    FRACTIONAL_SHARES = True 
+    
+    # Training Mode Settings
+    TRAINING_MODE = 'realistic'  # 'simple' or 'realistic'
+    SYNC_WITH_BROKER = True  # If True, sync state with actual broker account
+    
+    # Live Trading Safety
+    MAX_DAILY_LOSS = 0.05  # Max 5% daily loss before stopping
+    MAX_DAILY_TRADES = 100  # Limit number of trades per day
+    REQUIRE_CONFIRMATION = True  # Require confirmation for live trades
+
+class AdvancedRewardConfig:
+    """Advanced reward shaping for realistic trading"""
+    
+    # Reward Components (weights sum to 1.0)
+    PROFIT_WEIGHT = 0.4
+    SHARPE_WEIGHT = 0.2
+    DRAWDOWN_WEIGHT = 0.2
+    TRADE_EFFICIENCY_WEIGHT = 0.1
+    DIVERSIFICATION_WEIGHT = 0.1
+    
+    # Reward Scaling
+    REWARD_SCALE = 100.0  # Scale rewards for better learning
+    
+    # Risk Penalties
+    LEVERAGE_PENALTY = 0.01  # Penalty per unit of leverage
+    CONCENTRATION_PENALTY = 0.02  # Penalty for over-concentration
+    
+    # Transaction Cost Consideration
+    INCLUDE_FEES_IN_REWARD = True
+    SLIPPAGE_PENALTY = True
+    
+    # Time-Based Rewards
+    HOLDING_PERIOD_BONUS = True  # Reward longer holding periods
+    MIN_HOLDING_PERIOD_STEPS = 5  # Minimum steps to hold for bonus
+    
+    # Performance Benchmarks
+    USE_BENCHMARK = True
+    BENCHMARK_SYMBOL = 'SPY'  # Compare against S&P 500
+    ALPHA_REWARD_WEIGHT = 0.15  # Weight for beating benchmark
+
+class PortfolioConstraints:
+    """Portfolio-level constraints and rules"""
+    
+    # Concentration Limits
+    MAX_SINGLE_POSITION_PCT = 0.3  # Max 30% in single position
+    MAX_SECTOR_EXPOSURE_PCT = 0.5  # Max 50% in single sector
+    
+    # Leverage Limits
+    MAX_GROSS_LEVERAGE = 2.0  # Max 2x gross leverage
+    MAX_NET_LEVERAGE = 1.0  # Max 1x net leverage
+    
+    # Position Limits
+    MAX_OPEN_POSITIONS = 10
+    MIN_POSITION_SIZE_PCT = 0.01  # Min 1% position size
+    
+    # Diversification Requirements
+    MIN_NUMBER_OF_POSITIONS = 3
+    MAX_CORRELATION_THRESHOLD = 0.7  # Warn if positions too correlated
+    
+    # Liquidity Requirements
+    MIN_DAILY_VOLUME = 100000  # Minimum daily volume for tradeable assets
+    MAX_ORDER_SIZE_OF_VOLUME = 0.01  # Max 1% of daily volume per order
+
+class AlpacaIntegrationConfig:
+    """Specific configuration for Alpaca integration"""
+    
+    # API Settings
+    USE_ALPACA_DATA = True  # Use Alpaca for real-time data
+    ALPACA_DATA_FEED = 'iex'  # 'iex' or 'sip' (SIP requires subscription)
+    
+    # Order Routing
+    ORDER_CLASS = 'simple'  # 'simple', 'bracket', 'oco', 'oto'
+    TIME_IN_FORCE = 'fok'  # 'day', 'gtc', 'opg', 'cls', 'ioc', 'fok'
+    
+    # Extended Hours Trading
+    EXTENDED_HOURS = False
+    
+    # Pattern Day Trading Protection
+    PDT_PROTECTION = True  # Prevent flagging as pattern day trader
+    MAX_DAY_TRADES_PER_5_DAYS = 3  # If account < $25k
+    
+    # Position Monitoring
+    SYNC_POSITIONS_FREQ = 60  # Sync with broker every 60 seconds
+    AUTO_CLOSE_ON_DIVERGENCE = True  # Auto-close if positions diverge
+    
+    # Error Handling
+    RETRY_FAILED_ORDERS = True
+    MAX_ORDER_RETRIES = 3
+    ORDER_TIMEOUT_SECONDS = 30
+
+# Helper function to create realistic environment
+def create_realistic_trading_env(
+    market_frames, price_history, symbols,
+    mode='training', broker_type='alpaca_paper'
+):
+    """
+    Factory function to create a realistic trading environment
+    with appropriate settings based on mode.
+    """
+    from realistic_trading_environment import RealisticTradingEnv
+    
+    if mode == 'training':
+        # Training mode: simulate realistic conditions but don't connect to broker
+        env = RealisticTradingEnv(
+            market_frames=market_frames,
+            price_history=price_history,
+            symbols=symbols,
+            initial_balance=RealisticTradingConfig.TRAINING_INITIAL_BALANCE if hasattr(RealisticTradingConfig, 'TRAINING_INITIAL_BALANCE') else 100000,
+            broker_type=broker_type,
+            use_margin=RealisticTradingConfig.USE_MARGIN,
+            margin_multiplier=RealisticTradingConfig.MARGIN_MULTIPLIER,
+            allow_shorting=RealisticTradingConfig.ALLOW_SHORTING,
+            transaction_fee_percent=RealisticTradingConfig.STOCK_TRANSACTION_FEE,
+            min_order_value=RealisticTradingConfig.MIN_ORDER_VALUE,
+            shuffle_assets=False,
+            mode='training'
+        )
+    elif mode == 'paper':
+        # Paper trading: connect to Alpaca paper account
+        env = RealisticTradingEnv(
+            market_frames=market_frames,
+            price_history=price_history,
+            symbols=symbols,
+            initial_balance=100000,  # Will sync with actual account
+            broker_type='alpaca_paper',
+            use_margin=True,
+            margin_multiplier=2.0,
+            allow_shorting=True,
+            transaction_fee_percent=0.0,
+            min_order_value=1.0,
+            shuffle_assets=False,
+            mode='live'
+        )
+    elif mode == 'live':
+        # Live trading: connect to real Alpaca account
+        env = RealisticTradingEnv(
+            market_frames=market_frames,
+            price_history=price_history,
+            symbols=symbols,
+            initial_balance=100000,
+            broker_type='alpaca_main',
+            use_margin=True,
+            margin_multiplier=2.0,
+            allow_shorting=True,
+            transaction_fee_percent=0.0,
+            min_order_value=1.0,
+            shuffle_assets=False,
+            mode='live'
+        )
+    else:
+        raise ValueError(f"Unknown mode: {mode}")
+    
+    return env
+
+# Training adjustments for realistic environment
+class RealisticTrainingConfig:
+    """Training configuration adjustments for realistic environment"""
+    
+    # Longer training due to more complex action space
+    TOTAL_TIMESTEPS = 1_000_000
+    
+    # Curriculum learning
+    USE_CURRICULUM = True
+    CURRICULUM_STAGES = [
+        {'name': 'long_only', 'allow_shorting': False, 'timesteps': 200_000},
+        {'name': 'long_short', 'allow_shorting': True, 'timesteps': 300_000},
+        {'name': 'with_margin', 'use_margin': True, 'timesteps': 500_000}
+    ]
+    
+    # Exploration
+    INITIAL_EXPLORATION_RATE = 0.3
+    FINAL_EXPLORATION_RATE = 0.05
+    EXPLORATION_DECAY_STEPS = 500_000
+    
+    # Evaluation
+    EVAL_FREQ = 10_000
+    EVAL_EPISODES = 5
+    EVAL_ON_PAPER_ACCOUNT = True  # Periodically evaluate on actual paper account
+
 # --- Live Trading & Broker Settings ---
 class LiveTraderConfig:
     """Configuration for the live trading simulation and broker connection."""
@@ -215,28 +448,28 @@ class LiveTraderConfig:
             "api_secret": ALPACA_PAPER_SECRET_KEY,
             "paper_url": "https://paper-api.alpaca.markets", # Specific URL for paper trading
             "paper": True,
-            "asset_class": "us_equity"
+            # "asset_class": "us_equity"
         },
          "alpaca_main": {
             "api_key": ALPACA_LIVE_API_KEY, 
             "api_secret": ALPACA_LIVE_SECRET_KEY,
             "live_url": "https://api.alpaca.markets", 
             "paper": False, 
-            "asset_class": "us_equity"
+            # "asset_class": "us_equity"
         },
         "oanda_practice": {
             "account_id": OANDA_PRACTICE_ACCOUNT_ID, 
             "access_token": OANDA_PRACTICE_ACCESS_TOKEN,
             "environment": "practice", 
             "paper": True, 
-            "asset_class": "forex"
+            # "asset_class": "equity"
         },
         "oanda_main": {
             "account_id": OANDA_LIVE_ACCOUNT_ID, 
             "access_token": OANDA_LIVE_ACCESS_TOKEN,
             "environment": "live", 
             "paper": False, 
-            "asset_class": "forex"
+            # "asset_class": "forex"
         },
         "paper_in_memory": {
             "paper": True
@@ -506,4 +739,3 @@ def setup_directories():
     """Creates required directories if they don't exist."""
     os.makedirs(MODELS_DIR, exist_ok=True)
     os.makedirs(DATA_CACHE_DIR, exist_ok=True)
-

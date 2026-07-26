@@ -10,7 +10,9 @@ import config
 import pickle
 import hashlib
 import os
+from datetime import datetime 
 from concurrent.futures import ProcessPoolExecutor
+from typing import List, Dict, Tuple, Optional
 from symbol_manager import get_symbol_manager
 
 def _calculate_indicators_for_group(group: pd.DataFrame) -> pd.DataFrame:
@@ -40,6 +42,8 @@ def _calculate_indicators_for_group(group: pd.DataFrame) -> pd.DataFrame:
         std_20 = group['Close'].rolling(window=20, min_periods=1).std().fillna(0)
         group['Upper_BB'] = sma_20 + (std_20 * 2)
         group['Lower_BB'] = sma_20 - (std_20 * 2)
+
+    
         
     return group
 
@@ -357,7 +361,7 @@ class RLDataProcessor:
         ]
         # --- MEMORY FIX: Limit the number of parallel workers to prevent memory exhaustion ---
         num_cores = os.cpu_count() or 1
-        max_workers = min(6, num_cores) 
+        max_workers = min(5, num_cores) 
         print(f"Using a maximum of {max_workers} workers for indicator calculation.")
 
         with ProcessPoolExecutor(max_workers=max_workers) as executor:
@@ -440,6 +444,527 @@ class RLDataProcessor:
 
         return market_frames, price_history, processed_symbols
     
+    def get_symbol_from_market_frame(self, market_frame_slice, asset_index=0, max_symbols=1000):
+        """
+        Extract the symbol from a market frame slice.
+        """
+        normalized_symbol_id = market_frame_slice[asset_index, 0, -1]
+        symbol_id = int(normalized_symbol_id * max_symbols)
+        return self.symbol_manager.get_symbol_from_id(symbol_id)
+
+    def get_all_symbols_from_market_frame(self, market_frame_slice, max_symbols=1000):
+        """
+        Extract all symbols from a market frame slice.
+        """
+        symbols = []
+        for asset_index in range(market_frame_slice.shape[0]):
+            symbol = self.get_symbol_from_market_frame(market_frame_slice, asset_index, max_symbols)
+            symbols.append(symbol)
+        return symbols
+
+
+"""
+Enhanced two-tier caching system for data_processing.py and data_manager.py
+
+TIER 1: Fully processed data (market_frames, price_history, symbols)
+TIER 2: Individual raw asset data (OHLCV per symbol)
+
+This dramatically improves performance by:
+1. Checking for complete processed dataset first (instant load)
+2. Falling back to individual asset caches if available
+3. Only fetching missing assets from API
+"""
+
+
+# ============================================================================
+# TIER 1: FULLY PROCESSED DATA CACHE
+# ============================================================================
+
+class ProcessedDataCache:
+    """Manages caching of fully processed RL-ready data"""
+    
+    def __init__(self, cache_dir: str = None):
+        self.cache_dir = cache_dir or config.DATA_CACHE_DIR
+        self.processed_cache_dir = os.path.join(self.cache_dir, "processed")
+        os.makedirs(self.processed_cache_dir, exist_ok=True)
+    
+    def _generate_cache_key(
+        self,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        timeframe: str,
+        features: List[str],
+        sequence_length: int
+    ) -> str:
+        """Generate unique cache key for processed data"""
+        
+        # Sort symbols for consistency
+        sorted_symbols = sorted(symbols)
+        sorted_features = sorted(features)
+        
+        # Create deterministic string
+        key_components = [
+            "_".join(sorted_symbols),
+            start_date,
+            end_date,
+            timeframe,
+            "_".join(sorted_features),
+            str(sequence_length)
+        ]
+        
+        key_string = "|".join(key_components)
+        
+        # Hash for cleaner filenames
+        hash_obj = hashlib.sha256(key_string.encode('utf-8'))
+        cache_key = hash_obj.hexdigest()[:16]  # Use first 16 chars
+        
+        return f"processed_{cache_key}.pkl"
+    
+    def get_cache_path(
+        self,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        timeframe: str,
+        features: List[str],
+        sequence_length: int
+    ) -> str:
+        """Get full path for cache file"""
+        cache_filename = self._generate_cache_key(
+            symbols, start_date, end_date, timeframe, features, sequence_length
+        )
+        return os.path.join(self.processed_cache_dir, cache_filename)
+    
+    def load(
+        self,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        timeframe: str,
+        features: List[str],
+        sequence_length: int
+    ) -> Optional[Tuple[np.ndarray, pd.DataFrame, List[str]]]:
+        """
+        Try to load fully processed data from cache
+        
+        Returns:
+            (market_frames, price_history, symbols) if cache hit, None otherwise
+        """
+        cache_path = self.get_cache_path(
+            symbols, start_date, end_date, timeframe, features, sequence_length
+        )
+        
+        if not os.path.exists(cache_path):
+            return None
+        
+        try:
+            print(f"🎯 TIER 1 CACHE HIT: Loading fully processed data from {cache_path}")
+            
+            with open(cache_path, 'rb') as f:
+                cached_data = pickle.load(f)
+            
+            # Validate cache structure
+            required_keys = ['market_frames', 'price_history', 'symbols', 'metadata']
+            if not all(k in cached_data for k in required_keys):
+                print("⚠️  Cache file invalid structure, ignoring")
+                return None
+            
+            # Validate metadata matches request
+            metadata = cached_data['metadata']
+            if (metadata['timeframe'] != timeframe or
+                metadata['sequence_length'] != sequence_length or
+                sorted(metadata['features']) != sorted(features)):
+                print("⚠️  Cache metadata mismatch, ignoring")
+                return None
+            
+            print(f"✅ Successfully loaded processed data:")
+            print(f"   - Market frames shape: {cached_data['market_frames'].shape}")
+            print(f"   - Price history shape: {cached_data['price_history'].shape}")
+            print(f"   - Symbols: {len(cached_data['symbols'])}")
+            
+            return (
+                cached_data['market_frames'],
+                cached_data['price_history'],
+                cached_data['symbols']
+            )
+            
+        except Exception as e:
+            print(f"⚠️  Error loading cache: {e}")
+            return None
+    
+    def save(
+        self,
+        market_frames: np.ndarray,
+        price_history: pd.DataFrame,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        timeframe: str,
+        features: List[str],
+        sequence_length: int
+    ):
+        """Save fully processed data to cache"""
+        
+        cache_path = self.get_cache_path(
+            symbols, start_date, end_date, timeframe, features, sequence_length
+        )
+        
+        try:
+            print(f"💾 TIER 1 CACHE SAVE: Saving fully processed data to {cache_path}")
+            
+            cache_data = {
+                'market_frames': market_frames,
+                'price_history': price_history,
+                'symbols': symbols,
+                'metadata': {
+                    'start_date': start_date,
+                    'end_date': end_date,
+                    'timeframe': timeframe,
+                    'features': features,
+                    'sequence_length': sequence_length,
+                    'cache_timestamp': datetime.now().isoformat(),
+                    'num_symbols': len(symbols),
+                    'frames_shape': market_frames.shape
+                }
+            }
+            
+            # Atomic write: write to temp file, then rename
+            temp_path = cache_path + '.tmp'
+            with open(temp_path, 'wb') as f:
+                pickle.dump(cache_data, f, protocol=pickle.HIGHEST_PROTOCOL)
+            
+            # Atomic rename
+            if os.path.exists(cache_path):
+                os.remove(cache_path)
+            os.rename(temp_path, cache_path)
+            
+            print(f"✅ Successfully saved processed data cache")
+            
+        except Exception as e:
+            print(f"⚠️  Warning: Could not save processed cache: {e}")
+            # Non-fatal, continue execution
+
+
+# ============================================================================
+# INTEGRATION EXAMPLE: Updated RLDataProcessor.process()
+# ============================================================================
+
+class EnhancedRLDataProcessor:
+    """
+    COMPLETE RLDataProcessor with two-tier caching AND parallelism preserved
+    
+    This is a drop-in replacement for your existing RLDataProcessor class
+    """
+    
+    def __init__(self, features_to_use, sequence_length=30):
+        self.features_to_use = features_to_use
+        self.sequence_length = sequence_length
+        
+        # Initialize caches
+        self.processed_cache = ProcessedDataCache()
+        
+        # Keep existing components
+        from sklearn.preprocessing import MinMaxScaler
+        from symbol_manager import get_symbol_manager
+        
+        self.feature_scaler = MinMaxScaler(feature_range=(-1, 1))
+        self.symbol_manager = get_symbol_manager()
+        self.cache_dir = config.DATA_CACHE_DIR
+    
+    def process(
+        self,
+        df: pd.DataFrame,
+        start_date: str = None,
+        end_date: str = None,
+        timeframe: str = None
+    ) -> Tuple[np.ndarray, pd.DataFrame, List[str]]:
+        """
+        Process data with two-tier caching AND parallel processing
+        
+        Flow:
+        1. Try TIER 1: Load fully processed data (instant!)
+        2. If miss, use PARALLEL processing for indicators
+        3. Use PARALLEL processing for sequence creation
+        4. Save to TIER 1 after processing
+        """
+        
+        if df.empty:
+            print("Warning: Input DataFrame is empty")
+            return np.array([]), pd.DataFrame(), []
+        
+        # Extract metadata for caching
+        initial_symbols = sorted(df['symbol'].unique())
+        start_date = start_date or df.index.min().strftime('%Y-%m-%d')
+        end_date = end_date or df.index.max().strftime('%Y-%m-%d')
+        timeframe = timeframe or config.DataConfig.TIMEFRAME
+        
+        # ========================================
+        # TIER 1: Try to load fully processed data
+        # ========================================
+        cached_result = self.processed_cache.load(
+            symbols=initial_symbols,
+            start_date=start_date,
+            end_date=end_date,
+            timeframe=timeframe,
+            features=self.features_to_use,
+            sequence_length=self.sequence_length
+        )
+        
+        if cached_result is not None:
+            print("🚀 Using cached processed data - skipping all processing!")
+            return cached_result
+        
+        # ========================================
+        # TIER 1 MISS: Proceed with PARALLEL processing
+        # ========================================
+        print("⚙️  TIER 1 CACHE MISS: Processing data with parallelism...")
+        
+        df = df.sort_index()
+        
+        # Check for missing features
+        missing_features = [f for f in self.features_to_use if f not in df.columns]
+        if missing_features:
+            print(f"Error: Missing features: {missing_features}")
+            raise ValueError(f"Missing features: {missing_features}")
+        
+        # Determine if symbol_id is already in features
+        symbol_id_in_features = 'symbol_id' in self.features_to_use
+        
+        if not symbol_id_in_features:
+            # Get universal symbol IDs for all symbols
+            symbol_ids = self.symbol_manager.get_symbol_ids(initial_symbols)
+            symbol_id_map = dict(zip(initial_symbols, symbol_ids))
+            print(f"Symbol ID mapping: {symbol_id_map}")
+        else:
+            print("Symbol ID already in features - using existing column")
+        
+        # Data validation
+        print(f"NaN values before scaling: {df[self.features_to_use].isnull().sum().sum()}")
+        print(f"Infinite values before scaling: {np.isinf(df[self.features_to_use]).sum().sum()}")
+        
+        # Clean data
+        df_clean = df.copy()
+        df_clean[self.features_to_use] = df_clean[self.features_to_use].replace(
+            [np.inf, -np.inf], np.nan
+        )
+        df_clean[self.features_to_use] = df_clean[self.features_to_use].ffill().fillna(0)
+        
+        # Scale features
+        df_scaled = df_clean.copy()
+        try:
+            features_to_scale = [f for f in self.features_to_use if f != 'symbol_id']
+            if features_to_scale:
+                df_scaled[features_to_scale] = self.feature_scaler.fit_transform(
+                    df_clean[features_to_scale]
+                )
+        except Exception as e:
+            print(f"Error during scaling: {e}")
+            print(f"Data statistics:\n{df_clean[self.features_to_use].describe()}")
+            raise
+        
+        print(f"NaN values after scaling: {df_scaled[self.features_to_use].isnull().sum().sum()}")
+        
+        # ========================================
+        # PARALLEL SEQUENCE GENERATION (PRESERVED!)
+        # ========================================
+        print("\n🔄 Creating sequences in PARALLEL...")
+        
+        from concurrent.futures import ProcessPoolExecutor
+        
+        all_data = {}
+        symbol_id_map_for_workers = {}
+        
+        if not symbol_id_in_features:
+            symbol_ids = self.symbol_manager.get_symbol_ids(initial_symbols)
+            symbol_id_map_for_workers = dict(zip(initial_symbols, symbol_ids))
+        
+        # Prepare arguments for parallel workers
+        args_list = [
+            (
+                symbol,
+                df_scaled[df_scaled['symbol'] == symbol],
+                self.features_to_use,
+                self.sequence_length,
+                symbol_id_in_features,
+                symbol_id_map_for_workers
+            )
+            for symbol in initial_symbols
+        ]
+        
+        # Use parallel processing (limited workers to prevent memory issues)
+        num_cores = os.cpu_count() or 1
+        max_workers = min(5, num_cores)
+        print(f"Using {max_workers} parallel workers for sequence creation")
+        
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
+            results = list(executor.map(_create_sequences_for_symbol, args_list))
+        
+        # Collect results
+        for symbol, sequences in results:
+            if sequences is not None:
+                all_data[symbol] = sequences
+                print(f"  ✓ Created {len(sequences)} sequences for {symbol}")
+        
+        if not all_data:
+            print("ERROR: Not enough data to create sequences for any symbols")
+            return np.array([]), pd.DataFrame(), []
+        
+        min_len = min(len(v) for v in all_data.values())
+        
+        if min_len == 0:
+            print("ERROR: Not enough data to create sequences")
+            return np.array([]), pd.DataFrame(), []
+        
+        # Get processed symbols (only those with successful sequences)
+        processed_symbols = sorted(list(all_data.keys()))
+        print(f"Successfully processed symbols: {processed_symbols}")
+        
+        # Create final market frames array
+        market_frames = np.array([
+            np.stack([all_data[s][i] for s in processed_symbols], axis=0)
+            for i in range(min_len)
+        ])
+        
+        if np.isnan(market_frames).any():
+            print("Warning: NaN values in market frames, replacing with 0")
+            market_frames = np.nan_to_num(market_frames, nan=0.0)
+        
+        # Create price history DataFrame
+        price_df = df[['symbol', 'Close']].copy()
+        aligned_prices = {}
+        
+        for symbol in processed_symbols:
+            symbol_df = price_df[price_df['symbol'] == symbol]['Close']
+            if len(symbol_df) >= self.sequence_length:
+                aligned_prices[symbol] = symbol_df.iloc[
+                    self.sequence_length - 1 : self.sequence_length - 1 + min_len
+                ]
+            else:
+                aligned_prices[symbol] = pd.Series([1.0] * min_len, index=range(min_len))
+        
+        if processed_symbols:
+            first_symbol = processed_symbols[0]
+            base_index = aligned_prices[first_symbol].index
+            price_history = pd.DataFrame(aligned_prices, columns=processed_symbols).reindex(base_index)
+        else:
+            price_history = pd.DataFrame()
+        
+        if price_history.isnull().any().any():
+            print("Warning: NaN values in price_history, cleaning...")
+            price_history = price_history.ffill().bfill().fillna(1.0)
+        
+        if len(price_history) != min_len:
+            print(f"Warning: Price history length mismatch, truncating")
+            if len(price_history) > min_len:
+                price_history = price_history.iloc[:min_len]
+        
+        # Final statistics
+        print(f"\n✅ Processing complete:")
+        print(f"   Market frames shape: {market_frames.shape}")
+        print(f"   Features per asset: {market_frames.shape[-1]}")
+        print(f"   Price history shape: {price_history.shape}")
+        
+        # ========================================
+        # TIER 1 SAVE: Cache the final result
+        # ========================================
+        if market_frames.size > 0:
+            self.processed_cache.save(
+                market_frames=market_frames,
+                price_history=price_history,
+                symbols=processed_symbols,
+                start_date=start_date,
+                end_date=end_date,
+                timeframe=timeframe,
+                features=self.features_to_use,
+                sequence_length=self.sequence_length
+            )
+        
+        return market_frames, price_history, processed_symbols
+
+    def analyze_data_distribution(self, df):
+        """Analyze the data distribution to understand potential issues."""
+        print("\n" + "="*60)
+        print("DATA DISTRIBUTION ANALYSIS")
+        print("="*60)
+        
+        print(df)
+        # Basic info
+        print(f"Total rows: {len(df)}")
+        print(f"Date range: {df.index.min()} to {df.index.max()}")
+        print(f"Unique symbols: {df['symbol'].nunique()}")
+        print(f"Symbols: {sorted(df['symbol'].unique())}")
+        
+        # Check for data gaps
+        if isinstance(df.index, pd.DatetimeIndex):
+            # Calculate expected vs actual data points
+            time_range = df.index.max() - df.index.min()
+            print(f"Time range: {time_range}")
+            
+            # Infer frequency from first few timestamps
+            if len(df) > 1:
+                freq_seconds = (df.index[1] - df.index[0]).total_seconds()
+                print(f"Detected frequency: {freq_seconds} seconds")
+                
+                if freq_seconds == 60:
+                    print("Detected: 1-minute data")
+                elif freq_seconds == 3600:
+                    print("Detected: 1-hour data")
+                elif freq_seconds == 86400:
+                    print("Detected: 1-day data")
+                else:
+                    print(f"Detected: {freq_seconds/60} minute data")
+        
+        # Analyze per-symbol data availability
+        print("\nPer-symbol data analysis:")
+        symbol_stats = df.groupby('symbol').agg({
+            'Close': ['count', 'first', 'last'],
+            'Volume': ['count', 'mean']
+        }).round(2)
+        
+        for symbol in df['symbol'].unique():
+            symbol_data = df[df['symbol'] == symbol]
+            print(f"  {symbol}: {len(symbol_data)} rows, "
+                  f"from {symbol_data.index.min()} to {symbol_data.index.max()}")
+            
+            # Check for gaps in this symbol's data
+            if len(symbol_data) > 1:
+                time_diffs = symbol_data.index.to_series().diff().dropna()
+                most_common_diff = time_diffs.mode().iloc[0] if not time_diffs.empty else None
+                unique_diffs = time_diffs.unique()
+                
+                print(f"    Most common time diff: {most_common_diff}")
+                if len(unique_diffs) > 1:
+                    print(f"    Warning: Irregular time intervals detected!")
+                    print(f"    Time differences: {sorted(unique_diffs)[:5]}...")  # Show first 5
+        
+        # Check sequence feasibility
+        print(f"\nSequence feasibility analysis:")
+        print(f"Required sequence length: {self.sequence_length}")
+        
+        symbols_with_enough_data = 0
+        for symbol in df['symbol'].unique():
+            symbol_data = df[df['symbol'] == symbol]
+            if len(symbol_data) >= self.sequence_length:
+                symbols_with_enough_data += 1
+                sequences_possible = len(symbol_data) - self.sequence_length + 1
+                print(f"  {symbol}: {len(symbol_data)} rows -> {sequences_possible} sequences possible")
+            else:
+                print(f"  {symbol}: {len(symbol_data)} rows -> INSUFFICIENT DATA!")
+        
+        print(f"Symbols with enough data: {symbols_with_enough_data}/{len(df['symbol'].unique())}")
+        
+        if symbols_with_enough_data == 0:
+            print("ERROR: No symbols have enough data for the required sequence length!")
+            print("SOLUTIONS:")
+            print(f"1. Reduce sequence_length from {self.sequence_length} to a smaller value")
+            print("2. Increase the date range to get more data")
+            print("3. Switch to a larger timeframe (e.g., hourly instead of minute)")
+        
+        print("="*60 + "\n")
+        
+        return symbols_with_enough_data > 0
+
     def get_symbol_from_market_frame(self, market_frame_slice, asset_index=0, max_symbols=1000):
         """
         Extract the symbol from a market frame slice.

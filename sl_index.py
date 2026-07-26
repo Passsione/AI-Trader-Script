@@ -45,7 +45,7 @@ class Supervised_learning:
         month = 6
         day = 9
         start = max(1, month - 6)
-        historical_data = data_manager.DataManager.get_market_data(SYMBOLS, f"2024-{start}-{day}", f"2025-{month}-{day}")
+        historical_data = data_manager.EnhancedDataManager.get_market_data(SYMBOLS, f"2024-{start}-{day}", f"2025-{month}-{day}")
         
         # Add your feature engineering here, applied to each group
         

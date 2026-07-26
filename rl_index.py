@@ -19,9 +19,9 @@ import gc
 from datetime import datetime, timedelta
 
 import config
-from data_manager import DataManager
-from trading_environment import MultiAssetTradingEnv
-from data_processing import add_technical_indicators, RLDataProcessor
+from data_manager import EnhancedDataManager as DataManager
+from realistic_trading_environment import RealisticTradingEnv
+from data_processing import add_technical_indicators, EnhancedRLDataProcessor as RLDataProcessor
 from symbol_manager import get_symbol_manager
 
 from custom_kan_policy import CustomKANPolicy, RecurrentKANPolicy
@@ -46,43 +46,145 @@ POLICY_MAP = {
     'TransformerPolicy': CustomTransformerPolicy
 }
 
-def create_optimized_eval_env(symbols, eval_days=30):
-    """Create a smaller evaluation environment for faster evaluation"""
+
+def create_optimized_eval_env(symbols, eval_days=30, rl_processor=None):
+    """
+    Create evaluation environment that GUARANTEES same symbols as training
+    
+    CRITICAL: symbols parameter must be the PROCESSED symbols from training,
+              not the original requested symbols
+    
+    Args:
+        symbols: The ACTUAL processed symbols from training data (not config symbols!)
+        eval_days: Number of days for evaluation
+        rl_processor: Reuse the same processor from training to ensure consistency
+    """
     data_manager = DataManager()
     
-    # Calculate dates for smaller evaluation period
+    # Calculate dates for evaluation period
     end_date = datetime.strptime(config.DataConfig.EVAL_END_DATE, '%Y-%m-%d')
     start_date = end_date - timedelta(days=eval_days)
     start_date_str = start_date.strftime('%Y-%m-%d')
     
-    print(f"Creating optimized eval env with {eval_days} days of data ({start_date_str} to {config.DataConfig.EVAL_END_DATE})")
+    print(f"\n📊 Creating eval env for {len(symbols)} symbols: {symbols}")
+    print(f"   Date range: {start_date_str} to {config.DataConfig.EVAL_END_DATE}")
     
+    # Fetch data for the EXACT symbols from training
     eval_df = data_manager.get_market_data(
-        symbols, config.DataConfig.TIMEFRAME, start_date_str, config.DataConfig.EVAL_END_DATE
+        symbols,  # Use exact symbols from training
+        config.DataConfig.TIMEFRAME,
+        start_date_str,
+        config.DataConfig.EVAL_END_DATE
     )
     
     if eval_df.empty:
-        print("Warning: No evaluation data found, using training data subset")
+        print("⚠️  Warning: No evaluation data found, using training data subset")
         return None
     
+    # Check which symbols actually have eval data
+    symbols_in_eval = eval_df['symbol'].unique()
+    missing_symbols = set(symbols) - set(symbols_in_eval)
+    
+    if missing_symbols:
+        print(f"⚠️  WARNING: Missing symbols in eval data: {missing_symbols}")
+        print(f"   This will cause shape mismatch!")
+        print(f"   Train expects {len(symbols)} symbols, eval has {len(symbols_in_eval)}")
+        
+        # CRITICAL: If symbols are missing, we need to either:
+        # 1. Fill them with dummy data, OR
+        # 2. Use a longer date range to capture them
+        
+        # Option 2: Try longer date range
+        print(f"   Trying longer date range to capture all symbols...")
+        longer_start = end_date - timedelta(days=eval_days * 2)
+        eval_df = data_manager.get_market_data(
+            symbols,
+            config.DataConfig.TIMEFRAME,
+            longer_start.strftime('%Y-%m-%d'),
+            config.DataConfig.EVAL_END_DATE
+        )
+        
+        symbols_in_eval = eval_df['symbol'].unique()
+        still_missing = set(symbols) - set(symbols_in_eval)
+        
+        if still_missing:
+            print(f"   ❌ Still missing: {still_missing}")
+            print(f"   Cannot create valid eval environment!")
+            return None
+    
+    # Process with technical indicators
     eval_processed = add_technical_indicators(eval_df)
-    eval_frames, eval_price_hist, _ = RLDataProcessor(
-        features_to_use=config.DataConfig.FEATURES,
-        sequence_length=config.TrainingConfig.SEQUENCE_LENGTH
-    ).process(eval_processed)
+    
+    # Use the SAME processor if provided, or create new one with same config
+    if rl_processor is None:
+        rl_processor = RLDataProcessor(
+            features_to_use=config.DataConfig.FEATURES,
+            sequence_length=config.TrainingConfig.SEQUENCE_LENGTH
+        )
+    
+    # Process the eval data
+    eval_frames, eval_price_hist, eval_processed_symbols = rl_processor.process(eval_processed)
     
     if eval_frames.size == 0:
-        print("Warning: Evaluation data processing failed")
+        print("⚠️  Warning: Evaluation data processing failed")
         return None
     
-    eval_env = MultiAssetTradingEnv(
-        eval_frames, eval_price_hist, symbols,
-        config.TrainingConfig.INITIAL_BALANCE,
-        config.TrainingConfig.TRANSACTION_FEE_PERCENT,
-        config.TrainingConfig.SHUFFLE_ASSETS
+    # CRITICAL CHECK: Verify symbols match exactly
+    if len(eval_processed_symbols) != len(symbols):
+        print(f"\n❌ SYMBOL COUNT MISMATCH DETECTED!")
+        print(f"   Expected (from training): {len(symbols)} symbols")
+        print(f"   Got (from eval processing): {len(eval_processed_symbols)} symbols")
+        print(f"   Expected symbols: {symbols}")
+        print(f"   Got symbols: {eval_processed_symbols}")
+        
+        missing = set(symbols) - set(eval_processed_symbols)
+        extra = set(eval_processed_symbols) - set(symbols)
+        
+        if missing:
+            print(f"   Missing from eval: {missing}")
+        if extra:
+            print(f"   Extra in eval: {extra}")
+        
+        print(f"\n   ⚠️  This WILL cause training to crash!")
+        print(f"   Solution: Use longer eval period or ensure all symbols have eval data")
+        return None
+    
+    # Check symbol order matches
+    if eval_processed_symbols != symbols:
+        print(f"⚠️  Symbol order mismatch, reordering eval data...")
+        
+        # Reorder eval data to match training order
+        symbol_to_idx = {s: i for i, s in enumerate(eval_processed_symbols)}
+        reorder_indices = [symbol_to_idx[s] for s in symbols]
+        
+        # Reorder market frames (axis 1 is symbols)
+        eval_frames = eval_frames[:, reorder_indices, :, :]
+        
+        # Reorder price history columns
+        eval_price_hist = eval_price_hist[symbols]
+        
+        eval_processed_symbols = symbols
+        print(f"   ✅ Reordered to match training symbol order")
+    
+    print(f"✅ Eval environment validated:")
+    print(f"   Symbols: {len(eval_processed_symbols)} (matches training)")
+    print(f"   Frames shape: {eval_frames.shape}")
+    print(f"   Price history shape: {eval_price_hist.shape}")
+    
+    # Create environment with validated data
+    eval_env = RealisticTradingEnv(
+        market_frames=eval_frames,
+        price_history=eval_price_hist,
+        symbols=eval_processed_symbols,  # Use validated symbols
+        initial_balance=config.TrainingConfig.INITIAL_BALANCE, 
+        broker_type='alpaca_paper',
+        use_margin=False,
+        allow_shorting=False,
+        mode='training'
     )
     
     return Monitor(eval_env)
+
 
 def print_symbol_info():
     """Print information about the universal symbol dictionary."""
@@ -211,7 +313,7 @@ def create_model_original(env, agent_type='PPO', policy_type='MlpPolicy', model_
             "n_head": config.TrainingConfig.TransformerConfig.N_HEAD,
             "n_layers": config.TrainingConfig.TransformerConfig.NUM_ENCODER_LAYERS,
             "dropout": config.TrainingConfig.TransformerConfig.DROPOUT,
-            "net_arch": dict(pi=[64], vf=[64])
+            "net_arch": dict(pi=[256, 128], vf=[256, 128])
         }
     elif policy_to_use_class in [CustomKANPolicy, RecurrentKANPolicy]:
         params['policy_kwargs'] = {"kan_arch": config.TrainingConfig.KAN_ARCHITECTURE}
@@ -256,7 +358,8 @@ def suggest_hyperparameters(trial, agent_type, policy_type):
             "d_model": n_head * d_model_k, "n_head": n_head,
             "n_layers": trial.suggest_int('n_layers_transformer', 1, 6),
             "dropout": trial.suggest_float('dropout', 0.05, 0.2),
-            "net_arch": dict(pi=[64], vf=[64])
+            "net_arch": dict(pi=[256, 128], vf=[256, 128])
+
         }
     elif policy_type in ['CustomKANPolicy', 'RecurrentKANPolicy']:
         n_kan_layers = trial.suggest_int('n_kan_layers', 1, 3)
@@ -339,28 +442,6 @@ def generate_config_identifier(env, agent_type, policy_type):
     config_id = f"{agent_type}_{policy_type}_seq{sequence_length}_syms{symbol_count}_obs{obs_shape}_act{action_dim}"
     return config_id
 
-def save_complete_study(study, config_id):
-    """Save complete study with all trials for future incremental optimization"""
-    
-    import config
-    save_path = os.path.join(config.MODELS_DIR, f"study_{config_id}.pkl")
-    
-    study_data = {
-        'study': study,
-        'config_id': config_id,
-        'best_params': study.best_params,
-        'best_score': study.best_value,
-        'total_trials': len(study.trials),
-        'timestamp': datetime.now().isoformat(),
-        'all_trials': [(trial.params, trial.value) for trial in study.trials]
-    }
-    
-    with open(save_path, 'wb') as f:
-        pickle.dump(study_data, f)
-    
-    print(f"Complete study saved to: {save_path}")
-    print(f"Saved {len(study.trials)} trials for future incremental optimization")
-
 def load_previous_study(config_id):
     """Load previous study with all trials if it exists"""
     
@@ -409,112 +490,6 @@ def quick_evaluate_model(model, env, n_episodes=3):
     
     return np.mean(rewards)
 
-def create_model_with_auto_optimization(env, agent_type, policy_type, symbols,
-                                       model_name=None, optimize=True, n_trials=50, use_best_cached=False):
-    """
-    Main function to create a model, with an option to run/resume hyperparameter optimization.    
-    Args:
-        env: Your trading environment
-        agent_type: 'PPO', 'SAC', 'A2C', etc.
-        policy_type: 'MultiInputPolicy', 'MlpPolicy', etc.
-        model_name: Name for saving the model
-        optimize: Whether to run optimization (set False to use defaults)
-        n_trials: Number of optimization trials to run
-        use_best_cached: if True loads the best-found parameters from previous optimization.
-    
-    Returns:
-        Optimized model ready for training
-    
-    """
-
-    config_id = generate_config_identifier(env, agent_type, policy_type)
-    study = load_previous_study(config_id)
-
-    # Mode 1: Use best cached results if requested
-    if use_best_cached:
-        print(f"--- Mode: Load Best Cached Model for {agent_type}/{policy_type} ---")
-        
-        if study and study.best_trial:
-            print(f"🎯 Found cached study. Best score: {study.best_value:.4f}")
-            best_structured_params = study.best_trial.user_attrs["structured_params"]
-            return _create_model_from_params(env, agent_type, policy_type, best_structured_params, model_name), best_structured_params
-        else:
-            print(f"❌ No cached results found for '{config_id}'. Cannot create model.")
-            print("   Please run optimization for this configuration first by setting 'use_best_cached=False'.")
-            return None, None
-
-
-    if not optimize:
-        print("Optimization disabled. Creating model with default parameters.")
-        return create_model_original(
-            env=env,
-             agent_type=agent_type,
-            policy_type=policy_type,
-            model_name=model_name
-            ), None
-
-    if study is None:
-        print(f"🚀 Starting fresh hyperparameter optimization for {agent_type} ({policy_type})...")
-        pruner = optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=1)
-        study = optuna.create_study(direction='maximize', pruner=pruner)
-    else:
-        print(f"🔄 Continuing hyperparameter optimization for {agent_type} ({policy_type})...")
-
-    # Create a dedicated, smaller environment for fast evaluation during trials
-    eval_env_for_trials = create_optimized_eval_env(symbols, eval_days=15)
-
-    def objective(trial):
-        # 1. Suggest a full set of structured hyperparameters
-        structured_params = suggest_hyperparameters(trial, agent_type, policy_type)
-        trial.set_user_attr("structured_params", structured_params) # Save the good structure
-
-        # 2. Create the model for this trial
-        model = _create_model_from_params(env, agent_type, policy_type, structured_params)
-
-        # 3. Setup pruning callback for efficient optimization
-        eval_callback = EvalCallback(
-            eval_env_for_trials,
-            n_eval_episodes=2,
-            eval_freq=5000,
-            log_path=None,
-            best_model_save_path=None,
-            deterministic=True,
-            render=False
-        )
-        # OptunaPruningCallback can also be used here
-        
-        try:
-            # 4. Train and evaluate
-            model.learn(total_timesteps=20000, callback=eval_callback, progress_bar=False)
-            mean_reward = quick_evaluate_model(model, eval_env_for_trials, n_episodes=3)
-            
-            # Report final score to Optuna
-            trial.report(mean_reward, step=1)
-            if trial.should_prune():
-                raise optuna.exceptions.TrialPruned()
-
-        except (AssertionError, ValueError) as e:
-            print(f"Trial failed due to invalid params or instability: {e}")
-            raise optuna.exceptions.TrialPruned()
-        finally:
-            del model
-            gc.collect()
-            if torch.cuda.is_available(): torch.cuda.empty_cache()
-
-        return mean_reward
-
-    try:
-        study.optimize(objective, n_trials=n_trials, show_progress_bar=True)
-    except Exception as e:
-        print(f"Optimization stopped unexpectedly: {e}")
-    finally:
-        save_complete_study(study, config_id)
-
-    print(f"✅ Optimization completed! Best score: {study.best_value:.4f}")
-    best_structured_params = study.best_trial.user_attrs["structured_params"]
-    print("Creating final model with optimized parameters...")
-    return _create_model_from_params(env, agent_type, policy_type, best_structured_params, model_name), best_structured_params
-
 
 def continue_model_training(agent, data_df, model_name, symbols, optimized_params=None):
     """
@@ -541,12 +516,16 @@ def continue_model_training(agent, data_df, model_name, symbols, optimized_param
         return agent
     
     print("\n--- Retraining Step 2: Creating new environment from updated data ---")
-    retrain_env = MultiAssetTradingEnv(
-        market_frames, price_history, processed_symbols,
-        config.TrainingConfig.INITIAL_BALANCE,
-        config.TrainingConfig.TRANSACTION_FEE_PERCENT,
-        config.TrainingConfig.SHUFFLE_ASSETS
-    )
+    retrain_env =  RealisticTradingEnv(
+            market_frames=market_frames,
+            price_history=price_history,
+            symbols=symbols,
+            initial_balance=config.TrainingConfig.INITIAL_BALANCE, #100000,
+            broker_type='alpaca_paper',
+            use_margin=False,
+            allow_shorting=False,
+            mode='training'
+        )
     retrain_env = Monitor(retrain_env)
     
     # Extract training-specific parameters if available
@@ -715,14 +694,12 @@ def run_complete_training_pipeline(agent_type='PPO', policy_type='MlpPolicy',
     symbol_manager = get_symbol_manager()
     
     if config.DataConfig.SYMBOL_MODE == 'dynamic':
-        symbols = list(symbol_manager.get_all_symbols())[:config.DataConfig.SYMBOL_COUNT]
-        if len(symbols) < config.DataConfig.SYMBOL_COUNT:
-            symbols.extend(data_manager.discover_symbols(top_n= config.DataConfig.SYMBOL_COUNT - len(symbols), source='alpaca' if np.random.random() >= 0.5 else 'binance'))
+        symbols = list(symbol_manager.get_all_symbols())[config.DataConfig.SYMBOL_OFFSET : config.DataConfig.SYMBOL_OFFSET + config.DataConfig.SYMBOL_COUNT]
+        if len(symbols) <= 0 or len(symbols) < config.DataConfig.SYMBOL_COUNT:
+            symbols.append(data_manager.discover_symbols(top_n=config.DataConfig.SYMBOL_COUNT - len(symbols), source='alpaca'))
     else:
         symbols = config.DataConfig.SYMBOLS_TO_TRADE
    
-    # print(symbols)
-
     # Fetch and process training data
     raw_df = data_manager.get_market_data(
         symbols,
@@ -746,30 +723,37 @@ def run_complete_training_pipeline(agent_type='PPO', policy_type='MlpPolicy',
     if market_frames.size == 0:
         raise ValueError("Data processing resulted in empty frames.")
     
-    # print_symbol_info()
+    # *** FIX: Update SYMBOL_COUNT to match actual processed symbols ***
+    actual_symbol_count = len(processed_symbols)
+    if actual_symbol_count < config.DataConfig.SYMBOL_COUNT:
+        print(f"\n⚠️  IMPORTANT: Requested {config.DataConfig.SYMBOL_COUNT} symbols, "
+            f"but {actual_symbol_count} symbols have sufficient data.")
+        print(f"   Updating environment to use {actual_symbol_count} symbols: {processed_symbols}")
     
     # Validate data
     if not validate_data(market_frames, price_history):
-        raise ValueError("Data validation failed. Please check your data processing pipeline.")
+        raise ValueError("Data validation failed.")
     
-    # Step 2: Environment Creation
-    print("\n--- Step 2: Setting up Training Environment ---")
+    # Step 2: Environment Creation with ACTUAL symbol count
+    print(f"\n--- Step 2: Setting up Training Environment ({actual_symbol_count} symbols) ---")
     
-    # Training environment
-    train_env = MultiAssetTradingEnv(
-        market_frames,
-        price_history, 
-        processed_symbols,
-        config.TrainingConfig.INITIAL_BALANCE,
-        config.TrainingConfig.TRANSACTION_FEE_PERCENT,
-        config.TrainingConfig.SHUFFLE_ASSETS
+    # Training environment with actual symbols
+    train_env = RealisticTradingEnv(
+        market_frames=market_frames,
+        price_history=price_history,
+        symbols=processed_symbols,  # Use actual processed symbols
+        initial_balance=config.TrainingConfig.INITIAL_BALANCE, #100000,
+        broker_type='alpaca_paper',
+        use_margin=False,
+        allow_shorting=False,
+        mode='training'
     )
     train_env = Monitor(train_env)
     
     # Evaluation environment
     eval_env = None
     if hasattr(config, 'EvaluationConfig') and config.EvaluationConfig.FAST_EVAL:
-        eval_env = create_optimized_eval_env(processed_symbols, config.EvaluationConfig.EVAL_DAYS)
+        eval_env = create_optimized_eval_env(processed_symbols, config.EvaluationConfig.EVAL_DAYS, rl_processor=rl_processor)
     
     if eval_env is None:
         print("Creating full evaluation environment...")
@@ -780,36 +764,47 @@ def run_complete_training_pipeline(agent_type='PPO', policy_type='MlpPolicy',
         eval_processed = add_technical_indicators(eval_df)
         eval_frames, eval_price_hist, _ = rl_processor.process(eval_processed)
         
-        eval_env = MultiAssetTradingEnv(
-            eval_frames, eval_price_hist, processed_symbols,
-            config.TrainingConfig.INITIAL_BALANCE,
-            config.TrainingConfig.TRANSACTION_FEE_PERCENT,
-            config.TrainingConfig.SHUFFLE_ASSETS
+        eval_env = RealisticTradingEnv(
+            market_frames=eval_frames,
+            price_history=eval_price_hist,
+            symbols=processed_symbols,  # Use same symbols
+            initial_balance=config.TrainingConfig.INITIAL_BALANCE, #100000,
+            broker_type='alpaca_paper',
+            use_margin=False,
+            allow_shorting=False,
+            mode='training'
         )
         eval_env = Monitor(eval_env)
     
     # Steps 3-6: Model Creation, Training, Evaluation, and Saving
-    model_name = f'{agent_type}_{policy_type}_{len(processed_symbols)}syms_{config.TrainingConfig.SEQUENCE_LENGTH}seq'
+    model_name = f'{agent_type}_{policy_type}_{actual_symbol_count}syms_{config.TrainingConfig.SEQUENCE_LENGTH}seq'
+    
     model, optimized_params = create_model_with_auto_optimization(
         env=train_env,
         agent_type=agent_type,
-        symbols=processed_symbols,
+        symbols=processed_symbols,  # Pass actual symbols
         policy_type=policy_type,
         model_name=model_name,
         optimize=optimize,
-        # Quick testing: n_trials=10 (5-10 minutes)
-        # Good results: n_trials=50 (30-60 minutes)
-        # Thorough optimization: n_trials=100+ (2+ hours)
         n_trials=n_trails,
         use_best_cached=use_best,
     )
+    
+    # Handle case where optimization failed completely
+    if model is None:
+        print("\n⚠️  WARNING: Optimization failed. Creating model with default parameters...")
+        model = create_model_original(
+            env=train_env,
+            agent_type=agent_type,
+            policy_type=policy_type,
+            model_name=model_name
+        )
+    
     model = train_model(model, eval_env, optimized_params=optimized_params)
     eval_results = evaluate_model(model, eval_env)
-    model_path, results_path = save_model_and_results(model,
-                                                      eval_results,
-                                                      processed_symbols,
-                                                      model_name
-                                                    )
+    model_path, results_path = save_model_and_results(
+        model, eval_results, processed_symbols, model_name
+    )
     
     print("\n" + "="*60)
     print("TRAINING PIPELINE COMPLETED SUCCESSFULLY!")
@@ -818,7 +813,6 @@ def run_complete_training_pipeline(agent_type='PPO', policy_type='MlpPolicy',
     print(f"Results saved at: {results_path}")
     print(f"Final evaluation score: {eval_results['avg_reward']:.2f} ± {eval_results['std_reward']:.2f}")
     
-    # Also save the optimized parameters for reference
     if optimized_params:
         params_path = os.path.join(config.MODELS_DIR, f"{model_name}", "optimized_params.pkl")
         with open(params_path, 'wb') as f:
@@ -826,6 +820,333 @@ def run_complete_training_pipeline(agent_type='PPO', policy_type='MlpPolicy',
         print(f"Optimized parameters saved at: {params_path}")
     
     return model, eval_results, model_path
+
+
+# ============================================================================
+# FIX 2: Handle failed optimization studies gracefully
+# ============================================================================
+
+def save_complete_study(study, config_id):
+    """
+    Save complete study with all trials for future incremental optimization.
+    
+    FIX: Handle case where no trials completed successfully
+    """
+    
+    save_path = os.path.join(config.MODELS_DIR, f"study_{config_id}.pkl")
+    
+    # Check if any trials completed
+    completed_trials = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
+    
+    if not completed_trials:
+        print(f"\n⚠️  WARNING: No trials completed successfully for {config_id}")
+        print(f"   Study has {len(study.trials)} trials, but all failed or were pruned")
+        
+        study_data = {
+            'study': study,
+            'config_id': config_id,
+            'best_params': None,  # No best params available
+            'best_score': None,
+            'total_trials': len(study.trials),
+            'completed_trials': 0,
+            'timestamp': datetime.now().isoformat(),
+            'all_trials': [(trial.params, trial.value, trial.state) for trial in study.trials],
+            'status': 'ALL_FAILED'
+        }
+        
+        print(f"   Saving failed study for debugging: {save_path}")
+    else:
+        # Normal case - some trials completed
+        study_data = {
+            'study': study,
+            'config_id': config_id,
+            'best_params': study.best_params,
+            'best_score': study.best_value,
+            'total_trials': len(study.trials),
+            'completed_trials': len(completed_trials),
+            'timestamp': datetime.now().isoformat(),
+            'all_trials': [(trial.params, trial.value, trial.state) for trial in study.trials],
+            'status': 'SUCCESS'
+        }
+        
+        print(f"✅ Saved {len(completed_trials)} completed trials")
+    
+    with open(save_path, 'wb') as f:
+        pickle.dump(study_data, f)
+    
+    print(f"Complete study saved to: {save_path}")
+
+
+def create_model_with_auto_optimization(
+    env, agent_type, policy_type, symbols,
+    model_name=None, optimize=True, n_trials=50, use_best_cached=False
+):
+    """
+    Main function to create a model, with an option to run/resume hyperparameter optimization.
+    
+    FIX: Return None if all trials fail, allowing fallback to default params
+    """
+
+    config_id = generate_config_identifier(env, agent_type, policy_type)
+    study = load_previous_study(config_id)
+
+    # Mode 1: Use best cached results if requested
+    if use_best_cached:
+        print(f"--- Mode: Load Best Cached Model for {agent_type}/{policy_type} ---")
+        
+        if study and hasattr(study, 'best_trial') and study.best_trial:
+            print(f"🎯 Found cached study. Best score: {study.best_value:.4f}")
+            best_structured_params = study.best_trial.user_attrs["structured_params"]
+            return _create_model_from_params(env, agent_type, policy_type, best_structured_params, model_name), best_structured_params
+        else:
+            print(f"⚠️ No cached results found for '{config_id}'. Cannot create model.")
+            print("   Please run optimization for this configuration first by setting 'use_best_cached=False'.")
+            return None, None
+
+    if not optimize:
+        print("Optimization disabled. Creating model with default parameters.")
+        return create_model_original(
+            env=env,
+            agent_type=agent_type,
+            policy_type=policy_type,
+            model_name=model_name
+        ), None
+
+    if study is None:
+        print(f"🚀 Starting fresh hyperparameter optimization for {agent_type} ({policy_type})...")
+        pruner = optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=1)
+        study = optuna.create_study(direction='maximize', pruner=pruner)
+    else:
+        print(f"🔄 Continuing hyperparameter optimization for {agent_type} ({policy_type})...")
+
+    # Create a dedicated, smaller environment for fast evaluation during trials
+    eval_env_for_trials = create_optimized_eval_env(symbols, eval_days=15)
+
+    def objective(trial):
+        # 1. Suggest a full set of structured hyperparameters
+        structured_params = suggest_hyperparameters(trial, agent_type, policy_type)
+        trial.set_user_attr("structured_params", structured_params)
+
+        try:
+            # 2. Create the model for this trial
+            model = _create_model_from_params(env, agent_type, policy_type, structured_params)
+            
+            # 3. Setup pruning callback
+            eval_callback = EvalCallback(
+                eval_env_for_trials,
+                n_eval_episodes=2,
+                eval_freq=5000,
+                log_path=None,
+                best_model_save_path=None,
+                deterministic=True,
+                render=False
+            )
+            
+            # 4. Train and evaluate
+            model.learn(total_timesteps=20000, callback=eval_callback, progress_bar=False)
+            mean_reward = quick_evaluate_model(model, eval_env_for_trials, n_episodes=3)
+            
+            # Report final score to Optuna
+            trial.report(mean_reward, step=1)
+            if trial.should_prune():
+                raise optuna.exceptions.TrialPruned()
+
+        except optuna.exceptions.TrialPruned:
+            raise  # Re-raise pruned exception
+        except Exception as e:
+            print(f"❌ Trial failed with error: {type(e).__name__}: {e}")
+            raise optuna.exceptions.TrialPruned()
+        finally:
+            del model
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        return mean_reward
+
+    try:
+        study.optimize(objective, n_trials=n_trials, show_progress_bar=True)
+    except KeyboardInterrupt:
+        print("\n⚠️  Optimization interrupted by user")
+    except Exception as e:
+        print(f"⚠️  Optimization stopped unexpectedly: {e}")
+    finally:
+        # Always save study, even if all trials failed
+        save_complete_study(study, config_id)
+
+    # Check if any trials completed successfully
+    completed_trials = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
+    
+    if not completed_trials:
+        print("\n❌ ALL TRIALS FAILED - No successful optimization")
+        print("   Possible causes:")
+        print("   1. Observation shape mismatch (check environment setup)")
+        print("   2. Invalid hyperparameter combinations")
+        print("   3. Memory/GPU issues")
+        print("\n   Returning None - caller should use default parameters")
+        return None, None
+
+    # At least some trials succeeded
+    print(f"\n✅ Optimization completed! Best score: {study.best_value:.4f}")
+    print(f"   {len(completed_trials)}/{len(study.trials)} trials completed successfully")
+    
+    best_structured_params = study.best_trial.user_attrs["structured_params"]
+    print("Creating final model with optimized parameters...")
+    return _create_model_from_params(env, agent_type, policy_type, best_structured_params, model_name), best_structured_params
+
+
+# ============================================================================
+# FIX 3: Better error handling in objective function
+# ============================================================================
+
+def create_objective_with_better_error_handling(env, agent_type, policy_type, eval_env_for_trials):
+    """
+    Returns an objective function with comprehensive error handling
+    """
+    
+    def objective(trial):
+        structured_params = suggest_hyperparameters(trial, agent_type, policy_type)
+        trial.set_user_attr("structured_params", structured_params)
+        
+        model = None
+        try:
+            # Create model
+            model = _create_model_from_params(env, agent_type, policy_type, structured_params)
+            
+            # Setup callback
+            eval_callback = EvalCallback(
+                eval_env_for_trials,
+                n_eval_episodes=2,
+                eval_freq=5000,
+                log_path=None,
+                best_model_save_path=None,
+                deterministic=True,
+                render=False
+            )
+            
+            # Train
+            model.learn(total_timesteps=20000, callback=eval_callback, progress_bar=False)
+            
+            # Evaluate
+            mean_reward = quick_evaluate_model(model, eval_env_for_trials, n_episodes=3)
+            
+            # Report and check pruning
+            trial.report(mean_reward, step=1)
+            if trial.should_prune():
+                raise optuna.exceptions.TrialPruned()
+            
+            return mean_reward
+            
+        except optuna.exceptions.TrialPruned:
+            # This is expected, re-raise
+            raise
+            
+        except AssertionError as e:
+            # Common Stable-Baselines3 errors
+            error_msg = str(e)
+            if "observation shape" in error_msg.lower():
+                print(f"\n❌ Observation shape mismatch: {error_msg}")
+                print(f"   Environment observation space: {env.observation_space}")
+                print(f"   This suggests the model and environment are incompatible")
+            else:
+                print(f"\n❌ Assertion error: {error_msg}")
+            raise optuna.exceptions.TrialPruned()
+            
+        except ValueError as e:
+            # Invalid parameter combinations
+            print(f"\n❌ Invalid parameters: {e}")
+            raise optuna.exceptions.TrialPruned()
+            
+        except RuntimeError as e:
+            # GPU/memory errors
+            error_msg = str(e)
+            if "out of memory" in error_msg.lower():
+                print(f"\n❌ GPU out of memory - try reducing batch_size or n_steps")
+            else:
+                print(f"\n❌ Runtime error: {error_msg}")
+            raise optuna.exceptions.TrialPruned()
+            
+        except Exception as e:
+            # Catch-all for unexpected errors
+            print(f"\n❌ Unexpected error in trial: {type(e).__name__}: {e}")
+            import traceback
+            traceback.print_exc()
+            raise optuna.exceptions.TrialPruned()
+            
+        finally:
+            # Always cleanup
+            if model is not None:
+                del model
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+    
+    return objective
+
+
+# ============================================================================
+# FIX 4: Add diagnostic function to debug environment issues
+# ============================================================================
+
+def diagnose_environment_issues(env, policy_type):
+    """
+    Diagnose common environment/model compatibility issues
+    """
+    print("\n" + "="*60)
+    print("ENVIRONMENT DIAGNOSTICS")
+    print("="*60)
+    
+    # Check observation space
+    obs_space = env.observation_space
+    print(f"\nObservation Space: {obs_space}")
+    
+    # if isinstance(obs_space, spaces.Dict):
+    #     print("  Type: Dict")
+    #     for key, space in obs_space.spaces.items():
+    #         print(f"    {key}: {space.shape if hasattr(space, 'shape') else space}")
+    # elif hasattr(obs_space, 'shape'):
+    #     print(f"  Shape: {obs_space.shape}")
+    
+    # Check action space
+    action_space = env.action_space
+    print(f"\nAction Space: {action_space}")
+    if hasattr(action_space, 'shape'):
+        print(f"  Shape: {action_space.shape}")
+    elif hasattr(action_space, 'n'):
+        print(f"  Discrete actions: {action_space.n}")
+    
+    # Test observation
+    print("\nTesting environment reset...")
+    try:
+        obs, info = env.reset()
+        print("  ✅ Reset successful")
+        
+        if isinstance(obs, dict):
+            print("  Observation structure:")
+            for key, value in obs.items():
+                if isinstance(value, np.ndarray):
+                    print(f"    {key}: shape {value.shape}, dtype {value.dtype}")
+        elif isinstance(obs, np.ndarray):
+            print(f"  Observation: shape {obs.shape}, dtype {obs.dtype}")
+        
+        # Test step
+        print("\nTesting environment step...")
+        action = env.action_space.sample()
+        obs, reward, terminated, truncated, info = env.step(action)
+        print("  ✅ Step successful")
+        print(f"  Reward: {reward}")
+        
+    except Exception as e:
+        print(f"  ❌ Error: {e}")
+        import traceback
+        traceback.print_exc()
+    
+    # Check policy compatibility
+    print(f"\nPolicy Type: {policy_type}")
+    print(f"  Recommended for Dict obs space: MultiInputPolicy")
+    print(f"  Recommended for Box obs space: MlpPolicy or CustomKANPolicy")
+    
+    print("="*60 + "\n")
 
 
 if __name__ == '__main__':
@@ -837,8 +1158,9 @@ if __name__ == '__main__':
         model, results, model_path = run_complete_training_pipeline(
             agent_type=getattr(config.TrainingConfig, 'AGENT_TYPE', 'PPO'),
             policy_type=getattr(config.TrainingConfig, 'POLICY_TYPE', 'MlpPolicy'),
+            n_trails=3,
             use_best=False,
-            n_trails=4
+            
         )
         print("Training completed successfully!")
     except Exception as e:

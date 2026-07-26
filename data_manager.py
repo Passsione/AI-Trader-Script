@@ -9,11 +9,14 @@ UPDATES:
 import os
 from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
+import numpy as np
 import requests
+import pickle
+import hashlib
 import time
 from datetime import datetime
 from abc import ABC, abstractmethod
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Tuple, Optional
 from binance.client import Client # You may need to install: pip install python-binance
 import yfinance as yf # Import the Yahoo Finance library
 import alpaca_trade_api as tradeapi
@@ -21,152 +24,456 @@ from alpaca_trade_api.rest import TimeFrame
 from symbol_manager import get_symbol_manager
 import config
 
-class DataManager:
+# ============================================================================
+# TIER 2: INDIVIDUAL ASSET CACHE (Enhanced)
+# ============================================================================
+class AssetDataCache:
+    """Manages caching of individual asset raw data (OHLCV)"""
+    
+    def __init__(self, cache_dir: str = None):
+        self.cache_dir = cache_dir or config.DATA_CACHE_DIR
+        self.asset_cache_dir = os.path.join(self.cache_dir, "assets")
+        os.makedirs(self.asset_cache_dir, exist_ok=True)
+    
+    def _get_cache_path(self, source: str, symbol: str, timeframe: str) -> str:
+        """Get cache path for individual asset"""
+        safe_symbol = symbol.replace('/', '_')
+        filename = f"{source}_{safe_symbol}_{timeframe}.parquet"
+        return os.path.join(self.asset_cache_dir, filename)
+    
+    def load(
+        self,
+        source: str,
+        symbol: str,
+        timeframe: str,
+        start_date: str,
+        end_date: str
+    ) -> Optional[Tuple[pd.DataFrame, List[Tuple[str, str]]]]:
+        """
+        Load individual asset data from cache
+        
+        Returns:
+            (dataframe, missing_ranges) where missing_ranges is list of (start, end) tuples
+            Returns None if cache doesn't exist
+        """
+        cache_path = self._get_cache_path(source, symbol, timeframe)
+        
+        if not os.path.exists(cache_path):
+            return None
+        
+        try:
+            cached_df = pd.read_parquet(cache_path)
+            cached_df.index = pd.to_datetime(cached_df.index)
+            
+            start_dt = pd.to_datetime(start_date)
+            end_dt = pd.to_datetime(end_date)
+            
+            # Check if cache covers the requested range
+            if cached_df.index.min() <= start_dt and cached_df.index.max() >= end_dt:
+                # Full cache hit
+                filtered_df = cached_df[(cached_df.index >= start_dt) & (cached_df.index <= end_dt)]
+                return (filtered_df, [])
+            
+            # Partial cache hit - determine missing ranges
+            missing_ranges = []
+            
+            if start_dt < cached_df.index.min():
+                missing_ranges.append((
+                    start_dt.strftime('%Y-%m-%d'),
+                    (cached_df.index.min() - pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+                ))
+            
+            if end_dt > cached_df.index.max():
+                missing_ranges.append((
+                    (cached_df.index.max() + pd.Timedelta(days=1)).strftime('%Y-%m-%d'),
+                    end_dt.strftime('%Y-%m-%d')
+                ))
+            
+            # Return existing data and missing ranges
+            filtered_df = cached_df[
+                (cached_df.index >= max(start_dt, cached_df.index.min())) &
+                (cached_df.index <= min(end_dt, cached_df.index.max()))
+            ]
+            
+            return (filtered_df, missing_ranges)
+            
+        except Exception as e:
+            print(f"⚠️  Error loading asset cache for {symbol}: {e}")
+            return None
+    
+    def save(
+        self,
+        source: str,
+        symbol: str,
+        timeframe: str,
+        df: pd.DataFrame
+    ):
+        """Save or merge individual asset data to cache"""
+        
+        cache_path = self._get_cache_path(source, symbol, timeframe)
+        
+        try:
+            # Load existing cache if it exists
+            if os.path.exists(cache_path):
+                existing_df = pd.read_parquet(cache_path)
+                existing_df.index = pd.to_datetime(existing_df.index)
+                
+                # Merge with new data
+                combined_df = pd.concat([existing_df, df])
+                combined_df = combined_df[~combined_df.index.duplicated(keep='last')]
+                combined_df.sort_index(inplace=True)
+                
+                df_to_save = combined_df
+            else:
+                df_to_save = df
+            
+            # Save with parquet for efficiency
+            df_to_save.to_parquet(cache_path)
+            
+        except Exception as e:
+            print(f"⚠️  Warning: Could not save asset cache for {symbol}: {e}")
+
+# ============================================================================
+# TIER 1: FULLY PROCESSED DATA CACHE
+# ============================================================================
+
+class ProcessedDataCache:
+    """Manages caching of fully processed RL-ready data"""
+    
+    def __init__(self, cache_dir: str = None):
+        self.cache_dir = cache_dir or config.DATA_CACHE_DIR
+        self.processed_cache_dir = os.path.join(self.cache_dir, "processed")
+        os.makedirs(self.processed_cache_dir, exist_ok=True)
+    
+    def _generate_cache_key(
+        self,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        timeframe: str,
+        features: List[str],
+        sequence_length: int
+    ) -> str:
+        """Generate unique cache key for processed data"""
+        
+        # Sort symbols for consistency
+        sorted_symbols = sorted(symbols)
+        sorted_features = sorted(features)
+        
+        # Create deterministic string
+        key_components = [
+            "_".join(sorted_symbols),
+            start_date,
+            end_date,
+            timeframe,
+            "_".join(sorted_features),
+            str(sequence_length)
+        ]
+        
+        key_string = "|".join(key_components)
+        
+        # Hash for cleaner filenames
+        hash_obj = hashlib.sha256(key_string.encode('utf-8'))
+        cache_key = hash_obj.hexdigest()[:16]  # Use first 16 chars
+        
+        return f"processed_{cache_key}.pkl"
+    
+    def get_cache_path(
+        self,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        timeframe: str,
+        features: List[str],
+        sequence_length: int
+    ) -> str:
+        """Get full path for cache file"""
+        cache_filename = self._generate_cache_key(
+            symbols, start_date, end_date, timeframe, features, sequence_length
+        )
+        return os.path.join(self.processed_cache_dir, cache_filename)
+    
+    def load(
+        self,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        timeframe: str,
+        features: List[str],
+        sequence_length: int
+    ) -> Optional[Tuple[np.ndarray, pd.DataFrame, List[str]]]:
+        """
+        Try to load fully processed data from cache
+        
+        Returns:
+            (market_frames, price_history, symbols) if cache hit, None otherwise
+        """
+        cache_path = self.get_cache_path(
+            symbols, start_date, end_date, timeframe, features, sequence_length
+        )
+        
+        if not os.path.exists(cache_path):
+            return None
+        
+        try:
+            print(f"🎯 TIER 1 CACHE HIT: Loading fully processed data from {cache_path}")
+            
+            with open(cache_path, 'rb') as f:
+                cached_data = pickle.load(f)
+            
+            # Validate cache structure
+            required_keys = ['market_frames', 'price_history', 'symbols', 'metadata']
+            if not all(k in cached_data for k in required_keys):
+                print("⚠️  Cache file invalid structure, ignoring")
+                return None
+            
+            # Validate metadata matches request
+            metadata = cached_data['metadata']
+            if (metadata['timeframe'] != timeframe or
+                metadata['sequence_length'] != sequence_length or
+                sorted(metadata['features']) != sorted(features)):
+                print("⚠️  Cache metadata mismatch, ignoring")
+                return None
+            
+            print(f"✅ Successfully loaded processed data:")
+            print(f"   - Market frames shape: {cached_data['market_frames'].shape}")
+            print(f"   - Price history shape: {cached_data['price_history'].shape}")
+            print(f"   - Symbols: {len(cached_data['symbols'])}")
+            
+            return (
+                cached_data['market_frames'],
+                cached_data['price_history'],
+                cached_data['symbols']
+            )
+            
+        except Exception as e:
+            print(f"⚠️  Error loading cache: {e}")
+            return None
+    
+    def save(
+        self,
+        market_frames: np.ndarray,
+        price_history: pd.DataFrame,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        timeframe: str,
+        features: List[str],
+        sequence_length: int
+    ):
+        """Save fully processed data to cache"""
+        
+        cache_path = self.get_cache_path(
+            symbols, start_date, end_date, timeframe, features, sequence_length
+        )
+        
+        try:
+            print(f"💾 TIER 1 CACHE SAVE: Saving fully processed data to {cache_path}")
+            
+            cache_data = {
+                'market_frames': market_frames,
+                'price_history': price_history,
+                'symbols': symbols,
+                'metadata': {
+                    'start_date': start_date,
+                    'end_date': end_date,
+                    'timeframe': timeframe,
+                    'features': features,
+                    'sequence_length': sequence_length,
+                    'cache_timestamp': datetime.now().isoformat(),
+                    'num_symbols': len(symbols),
+                    'frames_shape': market_frames.shape
+                }
+            }
+            
+            # Atomic write: write to temp file, then rename
+            temp_path = cache_path + '.tmp'
+            with open(temp_path, 'wb') as f:
+                pickle.dump(cache_data, f, protocol=pickle.HIGHEST_PROTOCOL)
+            
+            # Atomic rename
+            if os.path.exists(cache_path):
+                os.remove(cache_path)
+            os.rename(temp_path, cache_path)
+            
+            print(f"✅ Successfully saved processed data cache")
+            
+        except Exception as e:
+            print(f"⚠️  Warning: Could not save processed cache: {e}")
+            # Non-fatal, continue execution
+
+
+class EnhancedDataManager:
     """
-    A unified class to manage data from multiple sources with local caching.
+    Complete DataManager with TIER 2 asset caching AND parallel fetching preserved
+    
+    This is a drop-in replacement maintaining all parallelism
     """
+    
     def __init__(self):
         self.cache_dir = config.DATA_CACHE_DIR
+        self.asset_cache = AssetDataCache()
+        
+        # Your existing source methods
         self.sources = {
             'binance': self._fetch_binance_data,
-            'alpaca': self._fetch_alpaca_data, 
+            'alpaca': self._fetch_alpaca_data,
             'oanda': self._fetch_oanda_data,
             'yahoo': self._fetch_yahoo_data,
         }
+        
         self.alpaca_api = None
         config.setup_directories()
-        print(f"DataManager initialized. Cache directory: {self.cache_dir}")
-
-    def _get_cache_path(self, source, symbol, timeframe):
-        """Generates a standardized path for a cache file."""
-        return os.path.join(self.cache_dir, f"{source}_{symbol.replace('/', '_')}_{timeframe}.parquet")
-
-    def _fetch_and_process_symbol(self, args):
+        print(f"DataManager initialized with two-tier caching")
+    
+    def _fetch_and_process_symbol_parallel(self, args):
         """
-        Worker function to fetch, cache, and resample data for a single symbol.
-        Designed to be called by a thread pool.
+        PARALLEL worker function with TIER 2 caching
+        
+        This preserves your existing parallelism while adding smart caching
         """
         symbol, timeframe, start_date, end_date = args
-        symbol_data = None
+        
         for source in config.DataConfig.SOURCE_PRIORITY:
-            if source in self.sources:
-                try:
-                    # Fetch data using the existing cache logic
-                    raw_data = self._fetch_with_cache(
-                        source, symbol, timeframe, start_date, end_date
-                    )
-
-                    if raw_data is not None and not raw_data.empty:
-                        # Resample and forward-fill the data
-                        resample_rule = {
-                            'Open': 'first', 'High': 'max', 'Low': 'min',
-                            'Close': 'last', 'Volume': 'sum', 'symbol': 'first'
-                        }
-                        
-                        resampled_data = raw_data.resample(timeframe[-1] if 'm' not in timeframe[-1] else timeframe[-1] +'in').agg(resample_rule)
-
-                        resampled_data.ffill(inplace=True)
-                        resampled_data['symbol'] = resampled_data['symbol'].ffill()
-                        resampled_data.dropna(inplace=True)
-                        
-                        symbol_data = resampled_data
-                        print(f"Successfully processed data for {symbol} from {source}.")
-                        return symbol_data # Return the processed data for this symbol
-                except Exception as e:
-                    print(f"Could not process data for {symbol} from {source}: {e}")
-            else:
-                print(f"Warning: Source '{source}' not implemented in DataManager.")
-        return None # Return None if fetching failed for this symbol
-
-    def get_market_data(self, symbols, timeframe: str, start_date, end_date):
-        """
-        Main method to get data. It fetches, resamples, and forward-fills data
-        for each symbol in PARALLEL to create a clean, unified DataFrame.
-        """
-        all_data = []
-        
-        # --- PARALLELIZATION START ---
-        # Prepare arguments for each worker thread
-        args_list = [(symbol, timeframe, start_date, end_date) for symbol in symbols]
-
-        # Use a ThreadPoolExecutor for I/O-bound tasks like downloading data
-        # Use max_workers to control the number of concurrent downloads
-        with ThreadPoolExecutor(max_workers=min(10, len(symbols))) as executor:
-            # map will apply the function to each item in args_list and return results
-            results = list(executor.map(self._fetch_and_process_symbol, args_list))
-        
-        # Filter out None results from failed fetches
-        all_data = [res for res in results if res is not None and not res.empty]
-        # --- PARALLELIZATION END ---
-
-        if not all_data:
-            print("Warning: No data could be fetched for any symbol.")
-            return pd.DataFrame()
-
-        # Concatenate at the end. The indices should now align much better.
-        combined_df = pd.concat(all_data)
-        combined_df.sort_index(inplace=True)
-        return combined_df
-
-    def _fetch_with_cache(self, source, symbol, timeframe, start_date, end_date):
-        """
-        Manages caching logic for a single symbol data request.
-        If the cache is incomplete, it fetches only the missing data and merges it.
-        """
-        cache_path = self._get_cache_path(source, symbol, timeframe)
-        start_dt = pd.to_datetime(start_date)
-        end_dt = pd.to_datetime(end_date)
-        
-        cached_df = None
-        if os.path.exists(cache_path):
-            cached_df = pd.read_parquet(cache_path)
-            cached_df.index = pd.to_datetime(cached_df.index)
-
-            if cached_df.index.min() <= start_dt and cached_df.index.max() >= end_dt:
-                print(f"Cache hit for {symbol}: Data fully available locally.")
-                return cached_df[(cached_df.index >= start_dt) & (cached_df.index <= end_dt)]
-
-        print(f"Cache miss or partial data for {symbol}. Determining missing ranges...")
-        
-        fetch_ranges = []
-        if cached_df is None or cached_df.empty:
-            fetch_ranges.append((start_dt, end_dt))
-        else:
-            if start_dt < cached_df.index.min():
-                fetch_ranges.append((start_dt, cached_df.index.min() - pd.Timedelta(days=1)))
-            if end_dt > cached_df.index.max():
-                fetch_ranges.append((cached_df.index.max() + pd.Timedelta(days=1), end_dt))
-
-        newly_fetched_data = []
-        for fetch_start, fetch_end in fetch_ranges:
-            print(f"Fetching missing data for {symbol} from {fetch_start.date()} to {fetch_end.date()}...")
-            api_df = self.sources[source](symbol, timeframe, fetch_start.strftime('%Y-%m-%d'), fetch_end.strftime('%Y-%m-%d'))
-            if api_df is not None and not api_df.empty:
-                newly_fetched_data.append(api_df)
-
-        if newly_fetched_data:
-            full_df = pd.concat([cached_df] + newly_fetched_data)
-            full_df = full_df[~full_df.index.duplicated(keep='last')]
-            full_df.sort_index(inplace=True)
+            if source not in self.sources:
+                continue
             
             try:
-                print(f"Saving updated data for {symbol} to cache: {cache_path}")
-                full_df.to_parquet(cache_path)
+                # Use TIER 2 cache-aware fetch
+                raw_data = self._fetch_with_cache_tier2(
+                    source, symbol, timeframe, start_date, end_date
+                )
+                
+                if raw_data is not None and not raw_data.empty:
+                    # Resample and forward-fill (your existing logic)
+                    resample_rule = {
+                        'Open': 'first', 'High': 'max', 'Low': 'min',
+                        'Close': 'last', 'Volume': 'sum', 'symbol': 'first'
+                    }
+                    
+                    resample_freq = timeframe[-1] if 'm' not in timeframe[-1] else timeframe[-1] + 'in'
+                    resampled_data = raw_data.resample(resample_freq).agg(resample_rule)
+                    resampled_data.ffill(inplace=True)
+                    resampled_data['symbol'] = resampled_data['symbol'].ffill()
+                    resampled_data.dropna(inplace=True)
+                    
+                    print(f"✓ Processed {symbol} from {source}")
+                    return resampled_data
+                    
             except Exception as e:
-                print(f"\n---!!! CACHING WARNING !!!---")
-                print(f"Could not save data to Parquet file: {cache_path}")
-                print(f"Error: {e}")
-                print("The program will continue using the downloaded data in-memory for this session.")
-                print("To enable caching, please install a parquet engine: pip install pyarrow\n")
-
-            return full_df[(full_df.index >= start_dt) & (full_df.index <= end_dt)]
-
-        if cached_df is not None:
-             print("API fetch failed. Returning data from existing cache.")
-             return cached_df[(cached_df.index >= start_dt) & (cached_df.index <= end_dt)]
+                print(f"⚠️  Could not process {symbol} from {source}: {e}")
         
         return None
-
+    
+    def get_market_data(self, symbols, timeframe: str, start_date, end_date):
+        """
+        Main data fetching method with PARALLEL execution AND TIER 2 caching
+        
+        This maintains your existing parallel ThreadPoolExecutor
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        
+        all_data = []
+        
+        # Prepare arguments for parallel workers
+        args_list = [(symbol, timeframe, start_date, end_date) for symbol in symbols]
+        
+        # PARALLEL EXECUTION (preserved!)
+        with ThreadPoolExecutor(max_workers=max(min(10, len(symbols)), 1)) as executor:
+            results = list(executor.map(self._fetch_and_process_symbol_parallel, args_list))
+        
+        # Filter successful results
+        all_data = [res for res in results if res is not None and not res.empty]
+        
+        if not all_data:
+            print("Warning: No data fetched for any symbol")
+            return pd.DataFrame()
+        
+        # Concatenate and return
+        combined_df = pd.concat(all_data)
+        combined_df.sort_index(inplace=True)
+        
+        print(f"✅ Fetched {len(all_data)}/{len(symbols)} symbols successfully")
+        return combined_df
+    
+    def _fetch_with_cache_tier2(
+        self,
+        source: str,
+        symbol: str,
+        timeframe: str,
+        start_date: str,
+        end_date: str
+    ) -> pd.DataFrame:
+        """
+        TIER 2 cache-aware fetch method
+        
+        Handles:
+        - Full cache hits (instant return)
+        - Partial cache hits (fetch only missing ranges)
+        - Cache misses (fetch all, then cache)
+        """
+        
+        # Try TIER 2 cache
+        cache_result = self.asset_cache.load(
+            source, symbol, timeframe, start_date, end_date
+        )
+        
+        if cache_result is not None:
+            cached_df, missing_ranges = cache_result
+            
+            if not missing_ranges:
+                # Full cache hit!
+                print(f"  💾 TIER 2 HIT: {symbol} (cached)")
+                return cached_df
+            
+            # Partial hit - fetch only missing ranges
+            print(f"  ⚡ TIER 2 PARTIAL: {symbol} (fetching gaps)")
+            
+            newly_fetched = []
+            for fetch_start, fetch_end in missing_ranges:
+                api_df = self.sources[source](symbol, timeframe, fetch_start, fetch_end)
+                
+                if api_df is not None and not api_df.empty:
+                    newly_fetched.append(api_df)
+            
+            if newly_fetched:
+                # Merge cached + new data
+                full_df = pd.concat([cached_df] + newly_fetched)
+                full_df = full_df[~full_df.index.duplicated(keep='last')]
+                full_df.sort_index(inplace=True)
+                
+                # Save merged data back to cache
+                self.asset_cache.save(source, symbol, timeframe, full_df)
+                
+                # Return requested range
+                start_dt = pd.to_datetime(start_date)
+                end_dt = pd.to_datetime(end_date)
+                return full_df[(full_df.index >= start_dt) & (full_df.index <= end_dt)]
+            
+            return cached_df
+        
+        # Cache miss - fetch everything
+        print(f"  🌐 TIER 2 MISS: {symbol} (fetching from API)")
+        
+        api_df = self.sources[source](symbol, timeframe, start_date, end_date)
+        
+        if api_df is not None and not api_df.empty:
+            # Save to cache for future use
+            self.asset_cache.save(source, symbol, timeframe, api_df)
+        
+        return api_df
+    
+    def _get_alpaca_api(self):
+        """Your existing method - unchanged"""
+        if self.alpaca_api is None:
+            import alpaca_trade_api as tradeapi
+            self.alpaca_api = tradeapi.REST(
+                config.ALPACA_PAPER_API_KEY,
+                config.ALPACA_PAPER_SECRET_KEY,
+                base_url=config.LiveTraderConfig.BROKER_CONFIGS['alpaca_paper']['paper_url']
+            )
+        return self.alpaca_api
+    
     def _fetch_yahoo_data(self, symbol, timeframe, start_date, end_date):
         """
         Fetches historical data from Yahoo Finance for a SINGLE symbol.
@@ -209,18 +516,8 @@ class DataManager:
         except Exception as e:
             print(f"Could not fetch data for {yahoo_symbol} from Yahoo Finance: {e}")
             return pd.DataFrame()
-
-    def _get_alpaca_api(self):
-        """Initializes the Alpaca API client on demand."""
-        if self.alpaca_api is None:
-            # Use paper keys for market data, as it's free and sufficient
-            self.alpaca_api = tradeapi.REST(
-                config.ALPACA_PAPER_API_KEY,
-                config.ALPACA_PAPER_SECRET_KEY,
-                base_url=config.LiveTraderConfig.BROKER_CONFIGS['alpaca_paper']['paper_url']
-            )
-        return self.alpaca_api
-
+    
+    
     def _fetch_alpaca_data(self, symbol, timeframe, start_date, end_date):
         """
         Fetches historical data directly from the Alpaca API for a SINGLE stock symbol.
@@ -328,7 +625,7 @@ class DataManager:
         
         return pd.DataFrame() # Reached if all retries fail
 
-    def discover_symbols(self, source='binance', top_n=10):
+    def discover_symbols(self, source ='binance', top_n=10):
         """Dynamically discovers popular and valid symbols from a given source."""
         symbol_manager = get_symbol_manager()
         
@@ -405,6 +702,76 @@ class DataManager:
         else:
             print(f"Symbol discovery not implemented for source: {source}")
             return []
+
+# ============================================================================
+# CACHE MANAGEMENT UTILITIES
+# ============================================================================
+
+class CacheManager:
+    """Utility class for managing and cleaning caches"""
+    
+    def __init__(self, cache_dir: str = None):
+        self.cache_dir = cache_dir or config.DATA_CACHE_DIR
+        self.processed_cache = ProcessedDataCache(cache_dir)
+        self.asset_cache = AssetDataCache(cache_dir)
+    
+    def get_cache_stats(self) -> Dict:
+        """Get statistics about cache usage"""
+        
+        processed_dir = self.processed_cache.processed_cache_dir
+        asset_dir = self.asset_cache.asset_cache_dir
+        
+        def get_dir_size(directory):
+            total = 0
+            for entry in os.scandir(directory):
+                if entry.is_file():
+                    total += entry.stat().st_size
+            return total
+        
+        stats = {
+            'processed_cache': {
+                'count': len(os.listdir(processed_dir)),
+                'size_mb': get_dir_size(processed_dir) / (1024 * 1024)
+            },
+            'asset_cache': {
+                'count': len(os.listdir(asset_dir)),
+                'size_mb': get_dir_size(asset_dir) / (1024 * 1024)
+            },
+            'total_size_mb': (
+                get_dir_size(processed_dir) + get_dir_size(asset_dir)
+            ) / (1024 * 1024)
+        }
+        
+        return stats
+    
+    def clear_old_caches(self, days: int = 30):
+        """Delete cache files older than specified days"""
+        
+        import time
+        cutoff_time = time.time() - (days * 86400)
+        
+        deleted_count = 0
+        for cache_dir in [self.processed_cache.processed_cache_dir,
+                         self.asset_cache.asset_cache_dir]:
+            for filename in os.listdir(cache_dir):
+                filepath = os.path.join(cache_dir, filename)
+                if os.path.getmtime(filepath) < cutoff_time:
+                    os.remove(filepath)
+                    deleted_count += 1
+        
+        print(f"Deleted {deleted_count} old cache files")
+    
+    def clear_all_caches(self):
+        """Clear all caches (use with caution!)"""
+        
+        import shutil
+        
+        for cache_dir in [self.processed_cache.processed_cache_dir,
+                         self.asset_cache.asset_cache_dir]:
+            shutil.rmtree(cache_dir)
+            os.makedirs(cache_dir)
+        
+        print("All caches cleared")
 
 
 class AbstractBroker(ABC):
@@ -797,62 +1164,396 @@ class AlpacaBroker(AbstractBroker):
             return {"status": "FAILED", "reason": str(e)}
 
 class OANDAPaperBroker(AbstractBroker):
-    """A broker that connects to OANDABroker for stock trading."""
+    """A broker that connects to OANDA's practice (paper) trading environment for forex trading."""
+    
     def __init__(self, account_id: str):
         self.account_id = account_id
         self.broker_config = config.LiveTraderConfig.BROKER_CONFIGS.get(account_id)
         if not self.broker_config:
             raise ValueError(f"Account ID '{account_id}' not found in config.")
-        self.client = None
+        
+        self.api_token = self.broker_config['access_token']
+        self.account_number = self.broker_config['account_id']
+        self.environment = self.broker_config['environment']  # 'practice' or 'live'
+        
+        # Set API endpoints based on environment
+        if self.environment == 'practice':
+            self.api_url = "https://api-fxpractice.oanda.com"
+            self.stream_url = "https://stream-fxpractice.oanda.com"
+        else:
+            self.api_url = "https://api-fxtrade.oanda.com"
+            self.stream_url = "https://stream-fxtrade.oanda.com"
+        
+        self.headers = {
+            'Authorization': f'Bearer {self.api_token}',
+            'Content-Type': 'application/json'
+        }
+        
+        self.client = None  # OANDA uses REST API directly
 
     def connect(self):
-        print("--- Connecting to OANDABroker Paper Trading Account ---")
+        """Verify connection to OANDA API."""
+        print(f"--- Connecting to OANDA {self.environment.capitalize()} Account ---")
         try:
-            self.client = tradeapi.REST(
-                self.broker_config['api_key'],
-                self.broker_config['api_secret'],
-                base_url=self.broker_config['paper_url'], # Use the paper trading URL
-                api_version='v2'
+            # Test connection by fetching account details
+            response = requests.get(
+                f"{self.api_url}/v3/accounts/{self.account_number}",
+                headers=self.headers,
+                timeout=10
             )
-            account = self.client.get_account()
-            print(f"Alpaca connection successful. Account: {account.account_number}")
+            
+            if response.status_code == 200:
+                account_data = response.json()
+                account_info = account_data.get('account', {})
+                print(f"OANDA connection successful. Account: {account_info.get('id')}")
+                print(f"Currency: {account_info.get('currency')}")
+                print(f"Balance: {account_info.get('balance')}")
+            else:
+                raise Exception(f"Failed to connect: {response.status_code} - {response.text}")
+                
         except Exception as e:
-            print(f"FATAL: Could not connect to Alpaca: {e}")
+            print(f"FATAL: Could not connect to OANDA: {e}")
             raise
 
     def get_account_summary(self, current_prices: Dict = None) -> Dict:
-        """Fetches account summary from Alpaca."""
+        """Fetches account summary from OANDA."""
         try:
-            account = self.client.get_account()
+            response = requests.get(
+                f"{self.api_url}/v3/accounts/{self.account_number}/summary",
+                headers=self.headers,
+                timeout=10
+            )
+            
+            if response.status_code != 200:
+                print(f"Error fetching account summary: {response.status_code}")
+                return {}
+            
+            data = response.json()
+            account = data.get('account', {})
+            
             return {
                 "account_id": self.account_id,
-                "portfolio_value": float(account.portfolio_value),
-                "cash": float(account.cash),
-                "can_trade": account.trading_blocked == False
+                "balance": float(account.get('balance', 0)),
+                "nav": float(account.get('NAV', 0)),  # Net Asset Value
+                "unrealized_pl": float(account.get('unrealizedPL', 0)),
+                "realized_pl": float(account.get('pl', 0)),
+                "margin_used": float(account.get('marginUsed', 0)),
+                "margin_available": float(account.get('marginAvailable', 0)),
+                "open_trade_count": int(account.get('openTradeCount', 0)),
+                "open_position_count": int(account.get('openPositionCount', 0)),
+                "currency": account.get('currency', 'USD'),
+                "can_trade": True
             }
+            
         except Exception as e:
-            print(f"Error fetching Alpaca account summary: {e}")
+            print(f"Error fetching OANDA account summary: {e}")
             return {}
 
     def get_positions(self) -> Dict[str, float]:
-        """Fetches current positions from Alpaca."""
-        positions = self.client.list_positions()
-        # Alpaca returns a list of Position objects, convert to a dict
-        return {p.symbol: float(p.qty) for p in positions}
+        """Fetches current open positions from OANDA."""
+        try:
+            response = requests.get(
+                f"{self.api_url}/v3/accounts/{self.account_number}/openPositions",
+                headers=self.headers,
+                timeout=10
+            )
+            
+            if response.status_code != 200:
+                print(f"Error fetching positions: {response.status_code}")
+                return {}
+            
+            data = response.json()
+            positions = data.get('positions', [])
+            
+            # Convert OANDA positions to dict format
+            position_dict = {}
+            for pos in positions:
+                instrument = pos.get('instrument')
+                
+                # Get long and short units
+                long_units = float(pos.get('long', {}).get('units', 0))
+                short_units = float(pos.get('short', {}).get('units', 0))
+                
+                # Net position (long - short)
+                net_units = long_units + short_units  # short_units is already negative
+                
+                if net_units != 0:
+                    position_dict[instrument] = net_units
+            
+            return position_dict
+            
+        except Exception as e:
+            print(f"Error fetching OANDA positions: {e}")
+            return {}
 
     def create_order(self, symbol: str, order_type: str, quantity: float, price: float = None) -> Dict:
-        """Places a market order on Alpaca."""
-        print(f"--- PLACING ALPACA ORDER --- | {order_type.upper()} {quantity} {symbol}")
+        """
+        Places an order on OANDA.
+        
+        Args:
+            symbol: Instrument (e.g., 'EUR_USD', 'GBP_USD')
+            order_type: 'buy' or 'sell'
+            quantity: Number of units (can be fractional)
+            price: Limit price (optional, uses market order if None)
+        """
+        print(f"--- PLACING OANDA ORDER --- | {order_type.upper()} {quantity} {symbol}")
+        
         try:
-            order = self.client.submit_order(
-                symbol=symbol,
-                qty=quantity,
-                side=order_type.lower(),
-                type='market',
-                time_in_force='day' # Good 'til canceled: 'gtc'
+            # Format symbol for OANDA (use underscore separator)
+            oanda_symbol = symbol.replace('/', '_').replace('-', '_')
+            
+            # Determine units (OANDA uses positive for buy, negative for sell)
+            units = abs(quantity) if order_type.lower() == 'buy' else -abs(quantity)
+            
+            # Build order request
+            order_data = {
+                "order": {
+                    "instrument": oanda_symbol,
+                    "units": str(int(units)),  # OANDA expects string for units
+                    "type": "LIMIT" if price else "MARKET",
+                    "timeInForce": "FOK",  # Fill or Kill
+                    "positionFill": "DEFAULT"
+                }
+            }
+            
+            # Add price for limit orders
+            if price:
+                order_data["order"]["price"] = str(round(price, 5))
+            
+            # Submit order
+            response = requests.post(
+                f"{self.api_url}/v3/accounts/{self.account_number}/orders",
+                headers=self.headers,
+                json=order_data,
+                timeout=10
             )
-            print("--- ALPACA ORDER ACCEPTED ---")
-            return {"status": "ACCEPTED", "order_id": order.id}
+            
+            if response.status_code in [200, 201]:
+                result = response.json()
+                order_fill = result.get('orderFillTransaction', {})
+                order_create = result.get('orderCreateTransaction', {})
+                
+                print("--- OANDA ORDER ACCEPTED ---")
+                return {
+                    "status": "ACCEPTED",
+                    "order_id": order_create.get('id') or order_fill.get('id'),
+                    "fill_price": order_fill.get('price'),
+                    "units_filled": order_fill.get('units')
+                }
+            else:
+                error_msg = response.json().get('errorMessage', response.text)
+                print(f"--- OANDA ORDER FAILED: {error_msg} ---")
+                return {"status": "FAILED", "reason": error_msg}
+                
         except Exception as e:
-            print(f"--- ALPACA ORDER FAILED: {e} ---")
+            print(f"--- OANDA ORDER FAILED: {e} ---")
+            return {"status": "FAILED", "reason": str(e)}
+    
+    def get_instruments(self) -> list:
+        """Get list of tradeable instruments."""
+        try:
+            response = requests.get(
+                f"{self.api_url}/v3/accounts/{self.account_number}/instruments",
+                headers=self.headers,
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                instruments = data.get('instruments', [])
+                return [inst.get('name') for inst in instruments]
+            return []
+            
+        except Exception as e:
+            print(f"Error fetching instruments: {e}")
+            return []
+    
+    def get_candles(self, instrument: str, granularity: str = 'M1', count: int = 10) -> list:
+        """
+        Fetch historical candles for an instrument.
+        
+        Args:
+            instrument: e.g., 'EUR_USD'
+            granularity: 'M1', 'M5', 'H1', 'D' etc.
+            count: Number of candles to fetch
+        """
+        try:
+            params = {
+                'granularity': granularity,
+                'count': count
+            }
+            
+            response = requests.get(
+                f"{self.api_url}/v3/instruments/{instrument}/candles",
+                headers=self.headers,
+                params=params,
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                return data.get('candles', [])
+            return []
+            
+        except Exception as e:
+            print(f"Error fetching candles: {e}")
+            return []
+
+
+class OANDABroker(AbstractBroker):
+    """A broker that connects to OANDA's live trading environment."""
+    
+    def __init__(self, account_id: str):
+        self.account_id = account_id
+        self.broker_config = config.LiveTraderConfig.BROKER_CONFIGS.get(account_id)
+        if not self.broker_config:
+            raise ValueError(f"Account ID '{account_id}' not found in config.")
+        
+        self.api_token = self.broker_config['access_token']
+        self.account_number = self.broker_config['account_id']
+        self.environment = 'live'
+        
+        # Live trading endpoints
+        self.api_url = "https://api-fxtrade.oanda.com"
+        self.stream_url = "https://stream-fxtrade.oanda.com"
+        
+        self.headers = {
+            'Authorization': f'Bearer {self.api_token}',
+            'Content-Type': 'application/json'
+        }
+        
+        self.client = None
+
+    def connect(self):
+        """Verify connection to OANDA live API."""
+        print("--- WARNING: Connecting to LIVE OANDA account. REAL funds will be used. ---")
+        try:
+            response = requests.get(
+                f"{self.api_url}/v3/accounts/{self.account_number}",
+                headers=self.headers,
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                account_data = response.json()
+                account_info = account_data.get('account', {})
+                print(f"OANDA live connection successful. Account: {account_info.get('id')}")
+                print(f"Currency: {account_info.get('currency')}")
+                print(f"Balance: {account_info.get('balance')}")
+            else:
+                raise Exception(f"Failed to connect: {response.status_code} - {response.text}")
+                
+        except Exception as e:
+            print(f"FATAL: Could not connect to OANDA live: {e}")
+            raise
+
+    def get_account_summary(self, current_prices: Dict = None) -> Dict:
+        """Fetches account summary from OANDA live."""
+        try:
+            response = requests.get(
+                f"{self.api_url}/v3/accounts/{self.account_number}/summary",
+                headers=self.headers,
+                timeout=10
+            )
+            
+            if response.status_code != 200:
+                return {}
+            
+            data = response.json()
+            account = data.get('account', {})
+            
+            return {
+                "account_id": self.account_id,
+                "balance": float(account.get('balance', 0)),
+                "nav": float(account.get('NAV', 0)),
+                "unrealized_pl": float(account.get('unrealizedPL', 0)),
+                "realized_pl": float(account.get('pl', 0)),
+                "margin_used": float(account.get('marginUsed', 0)),
+                "margin_available": float(account.get('marginAvailable', 0)),
+                "currency": account.get('currency', 'USD'),
+                "can_trade": True
+            }
+            
+        except Exception as e:
+            print(f"Error fetching OANDA live account summary: {e}")
+            return {}
+
+    def get_positions(self) -> Dict[str, float]:
+        """Fetches current open positions from OANDA live."""
+        try:
+            response = requests.get(
+                f"{self.api_url}/v3/accounts/{self.account_number}/openPositions",
+                headers=self.headers,
+                timeout=10
+            )
+            
+            if response.status_code != 200:
+                return {}
+            
+            data = response.json()
+            positions = data.get('positions', [])
+            
+            position_dict = {}
+            for pos in positions:
+                instrument = pos.get('instrument')
+                long_units = float(pos.get('long', {}).get('units', 0))
+                short_units = float(pos.get('short', {}).get('units', 0))
+                net_units = long_units + short_units
+                
+                if net_units != 0:
+                    position_dict[instrument] = net_units
+            
+            return position_dict
+            
+        except Exception as e:
+            print(f"Error fetching OANDA live positions: {e}")
+            return {}
+
+    def create_order(self, symbol: str, order_type: str, quantity: float, price: float = None) -> Dict:
+        """Places a LIVE order on OANDA."""
+        print(f"--- PLACING LIVE OANDA ORDER --- | {order_type.upper()} {quantity} {symbol}")
+        
+        try:
+            oanda_symbol = symbol.replace('/', '_').replace('-', '_')
+            units = abs(quantity) if order_type.lower() == 'buy' else -abs(quantity)
+            
+            order_data = {
+                "order": {
+                    "instrument": oanda_symbol,
+                    "units": str(int(units)),
+                    "type": "LIMIT" if price else "MARKET",
+                    "timeInForce": "FOK",
+                    "positionFill": "DEFAULT"
+                }
+            }
+            
+            if price:
+                order_data["order"]["price"] = str(round(price, 5))
+            
+            response = requests.post(
+                f"{self.api_url}/v3/accounts/{self.account_number}/orders",
+                headers=self.headers,
+                json=order_data,
+                timeout=10
+            )
+            
+            if response.status_code in [200, 201]:
+                result = response.json()
+                order_fill = result.get('orderFillTransaction', {})
+                order_create = result.get('orderCreateTransaction', {})
+                
+                print("--- LIVE OANDA ORDER ACCEPTED ---")
+                return {
+                    "status": "ACCEPTED",
+                    "order_id": order_create.get('id') or order_fill.get('id'),
+                    "fill_price": order_fill.get('price'),
+                    "units_filled": order_fill.get('units')
+                }
+            else:
+                error_msg = response.json().get('errorMessage', response.text)
+                print(f"--- LIVE OANDA ORDER FAILED: {error_msg} ---")
+                return {"status": "FAILED", "reason": error_msg}
+                
+        except Exception as e:
+            print(f"--- LIVE OANDA ORDER FAILED: {e} ---")
             return {"status": "FAILED", "reason": str(e)}
